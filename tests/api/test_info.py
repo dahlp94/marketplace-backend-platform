@@ -1,22 +1,48 @@
 """Smoke checks for application import and the versioned API."""
 
+from importlib.metadata import version
+
 from fastapi.testclient import TestClient
 
-from marketplace.main import app, create_app
+from marketplace.core.config import Settings
+
+
+def _development_app():
+    from marketplace.main import create_app
+
+    return create_app(
+        Settings(environment="development", debug=False, _env_file=None)
+    )
 
 
 def test_import_exposes_asgi_application() -> None:
-    application = create_app()
+    from marketplace.main import app, create_app
 
-    assert callable(application)
-    assert application.title == "Marketplace Backend Platform"
-    assert application.version == "0.1.0"
-    assert "/api/v1/info" in application.openapi()["paths"]
-    assert application is not app
+    release = version("marketplace-backend-platform")
+
+    assert callable(app)
+    assert app.title == "Marketplace Backend Platform"
+    assert app.version == release
+    assert "/api/v1/info" in app.openapi()["paths"]
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/info")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == {
+        "service": "marketplace-backend-platform",
+        "api_version": "v1",
+    }
+
+    separate = create_app(
+        Settings(environment="development", debug=False, _env_file=None)
+    )
+    assert separate is not app
 
 
 def test_api_info() -> None:
-    with TestClient(app) as client:
+    with TestClient(_development_app()) as client:
         response = client.get("/api/v1/info")
 
     assert response.status_code == 200
@@ -28,7 +54,7 @@ def test_api_info() -> None:
 
 
 def test_unknown_path_returns_not_found() -> None:
-    with TestClient(app) as client:
+    with TestClient(_development_app()) as client:
         response = client.get("/api/v1/does-not-exist")
 
     assert response.status_code == 404
@@ -37,7 +63,7 @@ def test_unknown_path_returns_not_found() -> None:
 
 
 def test_unsupported_method_returns_method_not_allowed() -> None:
-    with TestClient(app) as client:
+    with TestClient(_development_app()) as client:
         response = client.post("/api/v1/info")
 
     assert response.status_code == 405
@@ -47,7 +73,7 @@ def test_unsupported_method_returns_method_not_allowed() -> None:
 
 
 def test_openapi_and_documentation() -> None:
-    with TestClient(app) as client:
+    with TestClient(_development_app()) as client:
         schema = client.get("/openapi.json")
         docs = client.get("/docs")
         redoc = client.get("/redoc")
@@ -56,7 +82,7 @@ def test_openapi_and_documentation() -> None:
     assert schema.headers["content-type"].startswith("application/json")
     document = schema.json()
     assert document["info"]["title"] == "Marketplace Backend Platform"
-    assert document["info"]["version"] == "0.1.0"
+    assert document["info"]["version"] == version("marketplace-backend-platform")
     operation = document["paths"]["/api/v1/info"]["get"]
     assert operation["operationId"] == "get_api_info"
     assert operation["tags"] == ["Metadata"]
