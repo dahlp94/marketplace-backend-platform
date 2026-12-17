@@ -1,8 +1,4 @@
-"""Versioned marketplace API routes.
-
-Domain routers are added to ``api_router``. ``create_app`` mounts that
-router at ``/api/v1``, so endpoint paths do not repeat the version prefix.
-"""
+"""Versioned HTTP routes mounted at /api/v1."""
 
 from fastapi import APIRouter, status
 from pydantic import BaseModel, Field

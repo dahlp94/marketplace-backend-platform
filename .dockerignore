@@ -6,16 +6,13 @@
 .venv
 venv
 
-# Dotenv files, including Compose interpolation files.
-# The unsuffixed patterns exclude those names at the context root.
-# The ** patterns exclude the same names in nested directories.
+# Dotenv files, including Compose interpolation, at the root and in nested directories.
 .env
 .env.*
 **/.env
 **/.env.*
 
-# Python caches and bytecode.
-# Root patterns are kept, and ** patterns cover nested directories.
+# Python caches and bytecode at the root and in nested directories.
 __pycache__
 **/__pycache__
 *.py[cod]

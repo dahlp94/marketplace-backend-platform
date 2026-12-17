@@ -1,4 +1,4 @@
-"""Isolation shared by marketplace tests."""
+"""Isolate tests from developer marketplace settings and dotenv files."""
 
 import os
 
@@ -10,12 +10,7 @@ def isolated_marketplace_environment(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
-    """Hide the developer environment from configuration loading.
-
-    Marketplace variables are removed, including case variants. The working
-    directory becomes an empty temporary directory so a repository ``.env``
-    is not read.
-    """
+    """Clear marketplace variables and run from an empty working directory."""
     for name in list(os.environ):
         if name.casefold().startswith("marketplace_"):
             monkeypatch.delenv(name, raising=False)

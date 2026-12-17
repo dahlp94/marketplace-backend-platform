@@ -10,6 +10,11 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from marketplace.core.config import Settings
+from tests.support import (
+    database_settings_kwargs,
+    production_database_env,
+    production_settings,
+)
 
 _INFO_PAYLOAD = {
     "service": "marketplace-backend-platform",
@@ -61,7 +66,7 @@ def test_create_app_builds_independent_applications() -> None:
     from marketplace.main import create_app
 
     development = create_app(Settings(environment="development", _env_file=None))
-    production = create_app(Settings(environment="production", _env_file=None))
+    production = create_app(production_settings())
 
     assert development is not production
     assert development.state.settings is not production.state.settings
@@ -82,6 +87,8 @@ def test_default_factory_calls_are_independent(
     first_settings = first.state.settings
 
     monkeypatch.setenv("MARKETPLACE_ENVIRONMENT", "production")
+    for name, value in production_database_env().items():
+        monkeypatch.setenv(name, value)
     second = create_app()
 
     assert first is not second
@@ -113,9 +120,14 @@ def test_default_factory_calls_are_independent(
 def test_fastapi_debug_matches_settings(environment: str, debug: bool) -> None:
     from marketplace.main import create_app
 
-    application = create_app(
-        Settings(environment=environment, debug=debug, _env_file=None)
-    )
+    kwargs: dict[str, object] = {
+        "environment": environment,
+        "debug": debug,
+        "_env_file": None,
+    }
+    if environment == "production":
+        kwargs.update(database_settings_kwargs())
+    application = create_app(Settings(**kwargs))
 
     assert application.debug is debug
 
@@ -135,7 +147,7 @@ def test_documentation_routes_are_exposed(environment: str) -> None:
 def test_production_hides_documentation_routes() -> None:
     from marketplace.main import create_app
 
-    application = create_app(Settings(environment="production", _env_file=None))
+    application = create_app(production_settings())
 
     with TestClient(application) as client:
         for path in (*_DOCUMENTATION_PATHS, "/docs/oauth2-redirect"):
@@ -147,7 +159,10 @@ def test_production_hides_documentation_routes() -> None:
 def test_info_payload_is_stable_across_environments(environment: str) -> None:
     from marketplace.main import create_app
 
-    application = create_app(Settings(environment=environment, _env_file=None))
+    if environment == "production":
+        application = create_app(production_settings())
+    else:
+        application = create_app(Settings(environment=environment, _env_file=None))
 
     with TestClient(application) as client:
         response = client.get("/api/v1/info")
@@ -167,7 +182,7 @@ def test_release_version_matches_installed_metadata() -> None:
         document = client.get("/openapi.json").json()
     assert document["info"]["version"] == expected
 
-    production = create_app(Settings(environment="production", _env_file=None))
+    production = create_app(production_settings())
     assert production.version == expected
 
 
@@ -216,3 +231,17 @@ def test_entrypoint_fails_when_configuration_is_invalid(tmp_path) -> None:
 
     assert result.returncode != 0
     assert "debug must be false when environment is production" in result.stderr
+
+
+def test_entrypoint_fails_when_production_database_is_missing(tmp_path) -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", "import marketplace.main"],
+        cwd=tmp_path,
+        env=_child_env(MARKETPLACE_ENVIRONMENT="production"),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "production requires complete database configuration" in result.stderr

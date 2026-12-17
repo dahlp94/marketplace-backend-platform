@@ -10,23 +10,25 @@ The project emphasizes transactional correctness, concurrency control, API secur
 
 ## Development Status
 
-Implemented the backend foundation using FastAPI with versioned API routing and typed runtime configuration. Docker Compose runs that process and a PostgreSQL 18 database for local development. The application process does not open a database connection.
+Implemented the backend foundation using FastAPI with versioned API routing, typed runtime configuration, and synchronous PostgreSQL access through SQLAlchemy and psycopg. Docker Compose runs that process and a PostgreSQL 18 database for local development. The application opens a connection only when a request uses a database session. It does not connect while handling `GET /api/v1/info`.
 
 Implemented now:
 
 - Importable ASGI application at `marketplace.main:app`
-- Application factory `create_app()` with no startup I/O
-- Typed settings in `marketplace.core.config`
+- Application factory `create_app()`; database resources are created in the ASGI lifespan and are not contacted during construction
+- Typed settings in `marketplace.core.config`, including optional database settings
+- Synchronous SQLAlchemy engine and session factory in `marketplace.core.database`
+- Request-local session dependency in `marketplace.api.dependencies`
 - Central API router mounted at `/api/v1`
-- `GET /api/v1/info`
+- `GET /api/v1/info`, which does not use the database
 - Generated OpenAPI schema, Swagger UI, and ReDoc in development and test
-- Configuration and API smoke checks
+- Configuration, lifecycle, and API checks
 - Multi-stage API image
-- Compose services for the API and PostgreSQL, with a named data volume
+- Compose services for the API and PostgreSQL, with a named data volume and a separate `marketplace_app` login
 
 Planned for later steps:
 
-- SQLAlchemy and Alembic
+- Alembic
 - Health and readiness endpoints
 - The broader automated test suite, linting, type checking, and CI
 - Authentication and authorization
@@ -35,9 +37,9 @@ Planned for later steps:
 
 ## Architecture
 
-The application is a modular monolith. HTTP routing lives under `src/marketplace/api`. Runtime configuration lives in `src/marketplace/core`. Application construction lives in `src/marketplace/main.py`.
+The application is a modular monolith. HTTP routing lives under `src/marketplace/api`. Runtime configuration and database infrastructure live in `src/marketplace/core`. Application construction lives in `src/marketplace/main.py`.
 
-PostgreSQL is the planned system of record. This process does not open a database connection. The Compose database service is local infrastructure only.
+PostgreSQL is the system of record for later marketplace data. This step connects with SQLAlchemy's synchronous psycopg dialect. It does not define business tables or migrations. The Compose database service is local infrastructure only.
 
 A request is handled as follows:
 
@@ -57,9 +59,11 @@ A request is handled as follows:
 - Uvicorn 0.58.0
 - Pydantic 2.14.4, a direct runtime dependency used for API response models
 - Pydantic Settings 2.16.4, a direct runtime dependency for typed configuration
+- SQLAlchemy 2.1.10, a direct runtime dependency for synchronous engines and sessions
+- psycopg 3.3.10 with the `binary` extra, the PostgreSQL driver
 - Git
 - Docker Engine with Docker Compose v2, for the local API and PostgreSQL containers
-- PostgreSQL 18, as a local database service the application does not yet use
+- PostgreSQL 18, as the local database service
 
 ### Development dependencies
 
@@ -70,8 +74,6 @@ These support the current smoke checks. They are not the full test framework pla
 
 ### Planned
 
-- SQLAlchemy
-- PostgreSQL access from the application
 - Alembic
 - Redis
 - Celery
@@ -154,6 +156,22 @@ A production deployment still has to contain the explicit assignment `MARKETPLAC
 
 `docs_enabled` is derived from the environment. It is not its own variable. `development` and `test` serve documentation. `production` does not.
 
+### Database settings
+
+| Variable | Required | Default |
+| --- | --- | --- |
+| `MARKETPLACE_DB_HOST` | When any database setting is set, and always in production | unset |
+| `MARKETPLACE_DB_PORT` | No. Must be an integer from 1 through 65535 when set | `5432` when the other database fields are complete |
+| `MARKETPLACE_DB_NAME` | When any database setting is set, and always in production | unset |
+| `MARKETPLACE_DB_USER` | When any database setting is set, and always in production | unset |
+| `MARKETPLACE_DB_PASSWORD` | When any database setting is set, and always in production | unset |
+
+Development and test may omit every database variable. The copied `.env.example` does that, so a host process can start without PostgreSQL. Production requires host, database name, username, and password. A partial set is rejected, including a port with no other database fields. Empty and whitespace-only required values are rejected. A NUL character is rejected. A password may contain leading or trailing whitespace when it also contains a non-whitespace character; that value is kept exactly.
+
+`Settings` stores the password as a Pydantic `SecretStr`. Ordinary `repr`, string conversion, and JSON serialization show `**********` instead of the password. `hide_input_in_errors=True` keeps parsed inputs out of printed validation errors. `SecretStr` does not encrypt the password. Code that calls `get_secret_value()`, a database log, or a structured exception object can still expose it. The application does not log the password or a rendered connection string.
+
+The host and the Compose network use different addresses. A process on the host would use a published hostname such as `localhost`, but Compose does not publish port 5432, so the host cannot reach the Compose database. The API container uses `MARKETPLACE_DB_HOST=db`, which is the database service name on the Compose network. Do not put `POSTGRES_*` variables in the application `.env` file. Unknown keys in that file are rejected.
+
 ## Run the application
 
 From the repository root:
@@ -168,7 +186,7 @@ For local editing, the same command accepts `--reload`.
 
 ## Local container infrastructure
 
-Compose runs the same ASGI application in a container and runs PostgreSQL beside it. This infrastructure is for trusted local development. It is not a production deployment: it has no TLS, backups, replicas, or separate application database role, and the API still does not connect to PostgreSQL. The loopback port binding and the unpublished database port are local-development limits. They are not a production network boundary.
+Compose runs the same ASGI application in a container and runs PostgreSQL beside it. This infrastructure is for trusted local development. It is not a production deployment: it has no TLS, backups, or replicas. The database login used by the API is separate from the bootstrap superuser, but the cluster still trusts local sockets and the published example passwords are local-only values. The loopback API binding and the unpublished database port are local-development limits. They are not a production network boundary.
 
 ### Prerequisites
 
@@ -205,7 +223,7 @@ Create a local interpolation file from the example. Do this once, and do not com
 cp .env.compose.example .env.compose
 ```
 
-`.env.compose.example` is tracked. `.env` and `.env.compose` are ignored. The application template `.env.example` is unchanged and still holds only `MARKETPLACE_ENVIRONMENT` and `MARKETPLACE_DEBUG`.
+`.env.compose.example` is tracked. `.env` and `.env.compose` are ignored. `.env.example` is the application template. Its database lines are comments, so copying it still starts development without a database. It does not contain `POSTGRES_*` variables.
 
 `.env.compose` supplies Compose interpolation. It is not the application dotenv file, and it is not copied into the API image. Pass it explicitly:
 
@@ -213,15 +231,15 @@ cp .env.compose.example .env.compose
 docker compose --env-file .env.compose up --build
 ```
 
-Compose does not inject every variable from that file into every service. A variable enters a container only when the Compose file references it. The API service receives `MARKETPLACE_ENVIRONMENT=development` and `MARKETPLACE_DEBUG=false`. The database service receives `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. The API service does not receive the PostgreSQL variables.
+Compose does not inject every variable from that file into every service. A variable enters a container only when the Compose file references it. The API service receives `MARKETPLACE_ENVIRONMENT=development`, `MARKETPLACE_DEBUG=false`, `MARKETPLACE_DB_HOST=db`, `MARKETPLACE_DB_PORT=5432`, `MARKETPLACE_DB_NAME` from `POSTGRES_DB`, `MARKETPLACE_DB_USER=marketplace_app`, and `MARKETPLACE_DB_PASSWORD` from `APP_DB_PASSWORD`. The database service receives `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `APP_DB_PASSWORD`. The API service does not receive `POSTGRES_PASSWORD`.
 
-A shell variable overrides the same name in `--env-file`. An exported `POSTGRES_PASSWORD` in the shell is the value Compose interpolates, including when `.env.compose` contains a different value. Empty values are rejected. `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` must be non-empty or Compose stops with an interpolation error.
+A shell variable overrides the same name in `--env-file`. An exported `POSTGRES_PASSWORD` in the shell is the value Compose interpolates, including when `.env.compose` contains a different value. Empty values are rejected. `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `APP_DB_PASSWORD` must be non-empty or Compose stops with an interpolation error.
 
-`POSTGRES_USER` initializes a database superuser. That role is a local development account. It is not the role a future production application should use. `POSTGRES_PASSWORD` in the example file is `marketplace_local_dev_only`. That value is for a disposable local cluster. It is not a production credential.
+`POSTGRES_USER` initializes a database superuser. That role is a local bootstrap account. The API connects as `marketplace_app`, not as that superuser. `POSTGRES_PASSWORD` in the example file is `marketplace_local_dev_only`, and `APP_DB_PASSWORD` is `marketplace_app_local_dev_only`. Both values are for a disposable local cluster. They are not production credentials.
 
-PostgreSQL applies `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` when it initializes an empty data directory. Starting the same named volume again does not change the existing cluster. Editing those values in `.env.compose` after the first initialization leaves the old database name, role, and password in place.
+PostgreSQL applies `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` when it initializes an empty data directory. Starting the same named volume again does not change the existing cluster. Editing those values in `.env.compose` after the first initialization leaves the old database name, bootstrap role, and bootstrap password in place. Editing `APP_DB_PASSWORD` changes only the file Compose reads the next time it creates a container. It does not change the password stored for `marketplace_app`, and `docker compose restart` does not apply the new value to a container that already exists. See the provisioning and password sections below.
 
-The application `.env` file is separate. Application settings keep the precedence described under Configuration. PostgreSQL variables are not part of `Settings`.
+The application `.env` file is separate. Application settings keep the precedence described under Configuration. `POSTGRES_*` names are not `Settings` fields.
 
 ### Start, stop, and inspect
 
@@ -231,13 +249,7 @@ Start the API and the database:
 docker compose --env-file .env.compose up --build
 ```
 
-Start the API when the database service is not running:
-
-```bash
-docker compose --env-file .env.compose up --build api
-```
-
-The API service does not depend on the database service. `GET /api/v1/info` is served without a database connection. Compose still creates the declared `postgres_data` volume when the project starts, including when only `api` is requested. That volume creation does not start PostgreSQL.
+`docker compose --env-file .env.compose up --build api` also starts `db`. The API waits until the database service is healthy. The healthcheck command is `pg_isready` and then the read-only role validator. `pg_isready` only reports that the server accepts connections. The validator exits successfully only when `marketplace_app` matches the application login. It does not authenticate, and it does not prove that `APP_DB_PASSWORD` matches the stored password. Compose will not start the API while that command fails, including when an existing volume has a missing or conflicting application role. The API process still does not connect during startup. `GET /api/v1/info` does not use the database, so a successful info response is not evidence that PostgreSQL accepted the application password. A healthy dependency does not mean PostgreSQL will remain available.
 
 Container status:
 
@@ -287,21 +299,80 @@ Inside the Compose network the API hostname is `api`. On the host, use `127.0.0.
 
 ### PostgreSQL
 
-The database service uses the official `postgres:18.7-trixie` image, its default entrypoint, and its default initialization. Compose does not publish port 5432. The database is reachable from containers on the Compose network at the hostname `db`, port 5432. There is no host endpoint at `127.0.0.1:5432`. Leaving the port unpublished keeps the local superuser off the host interfaces. The application does not connect to this database yet, so a host port is not required for the API.
+The database service uses the official `postgres:18.7-trixie` image and its default entrypoint. Compose does not publish port 5432. Containers on the Compose network reach it at the hostname `db`, port 5432. There is no host endpoint at `127.0.0.1:5432`. The API container uses that hostname. A process on the host does not.
+
+The bootstrap superuser comes from `POSTGRES_USER`. The API uses the separate login `marketplace_app`. On a new data directory, `docker/postgres/init/01-create-app-role.sh` runs from `/docker-entrypoint-initdb.d`. The file is mounted read-only and must stay executable so the image runs it with Bash. The role is `LOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, and `NOBYPASSRLS`. It does not own the database and has no membership in another role. The script grants `CONNECT` on the application database. It does not create schemas, business tables, or a migration role.
+
+The official image runs scripts in `/docker-entrypoint-initdb.d` only when the data directory is empty. An existing volume does not run `01-create-app-role.sh` again.
+
+The database healthcheck is one shell command: `pg_isready` against `127.0.0.1:5432`, then `/usr/local/bin/validate-app-role.sh --require`. Compose reports `service_healthy` only when that command exits 0. The API service uses `depends_on` with `condition: service_healthy`, so it does not start while the command fails. `pg_isready` does not authenticate and does not inspect roles. The validator is the same read-only check the provisioning script uses. It exits 0 only when `marketplace_app` can log in, is not a superuser, cannot create databases or roles, is not a replication role, cannot bypass row-level security, does not own the application database, and has no explicit membership in another role. A membership is rejected even when the privileged role is reached only through an intermediate role. The validator does not revoke memberships, change passwords, rotate credentials, or delete data. It does not check `APP_DB_PASSWORD`.
+
+On a new volume, the initialization script creates a compatible role before the server is left running, so the healthcheck can pass and the API can start.
+
+On an existing volume where `marketplace_app` has not been provisioned, the server can accept connections while the role check still fails. The database service does not become healthy, and Compose does not start the API. `docker compose exec` does not wait for `service_healthy`, so provision the role while the database container is running and the service is not yet healthy:
+
+```bash
+docker compose --env-file .env.compose exec -T db \
+  /docker-entrypoint-initdb.d/01-create-app-role.sh
+```
+
+The database container already has `APP_DB_PASSWORD`. If the role is absent, the script creates it and grants `CONNECT`. If the role already has the required attributes and no memberships, the script leaves the stored password unchanged and checks `APP_DB_PASSWORD` with a TCP login to a non-loopback address. Local sockets and `127.0.0.1` are `trust` in the image's `pg_hba.conf`, so they are not used as proof of the password. If that login fails, the script prints a fixed authentication message and does not forward client stderr. If the role conflicts, the script exits without changing the role, its password, its memberships, or database ownership. Neither failure asks for the volume to be removed. Existing rows stay in place. After a successful provision, the next healthcheck can pass. Start the API with `docker compose --env-file .env.compose up -d`, or leave an earlier `up` running so it proceeds when the service becomes healthy.
+
+The script rejects an empty credential and rejects `POSTGRES_USER=marketplace_app`. It does not echo the password or pass it as a process argument. To create a missing role, it writes the password to a mode `0600` temporary file and removes that file when the script exits, including when creation fails. Base64 is a transfer encoding so the value can contain characters that a raw text copy would mishandle. Base64 does not protect the secret. `psql` loads the file with client-side `\copy` and quotes the value with `format(%L)`. Creation errors that might quote the statement are discarded. `psql` runs with `-w` and `ON_ERROR_STOP=1`.
+
+### Changing the application password
+
+These steps are different operations:
+
+- Editing `APP_DB_PASSWORD` in `.env.compose` changes the file Compose interpolates the next time it creates a container. It does not change a running container's environment, and it does not change the password stored in PostgreSQL.
+- `docker compose --env-file .env.compose restart` starts the existing containers again. They keep the environment they were created with. A restart does not apply a changed `APP_DB_PASSWORD`.
+- Recreating containers applies the current environment file. `docker compose --env-file .env.compose up -d --force-recreate` replaces the API and database containers and keeps the named volume. Recreation does not, by itself, change the password stored for `marketplace_app`.
+- Changing the stored password is a PostgreSQL operation. Do it in an interactive `psql` session as the bootstrap user. Do not put the new password in a SQL statement, and do not pass it on a `docker exec` command line.
+
+```bash
+docker compose --env-file .env.compose exec db \
+  psql -d marketplace -U marketplace_admin
+```
+
+```
+\password marketplace_app
+```
+
+`\password` prompts for the new password. Then set `APP_DB_PASSWORD` in `.env.compose` to that same password and recreate the containers that receive it. The API receives it as `MARKETPLACE_DB_PASSWORD`. The database service receives `APP_DB_PASSWORD` for a later provisioning run.
+
+```bash
+docker compose --env-file .env.compose up -d --force-recreate
+```
+
+Do not add `-v`. The volume and its rows stay in place.
+
+### Engine, pool, and sessions
+
+`create_app()` stores settings and registers a lifespan. It does not open a socket or a database connection. When the lifespan starts, a configured application builds one SQLAlchemy engine and one `sessionmaker` on a worker thread. An unconfigured application records that no database is enabled. Startup does not run `SELECT 1` and does not retry. Shutdown calls `Engine.dispose()` and clears the application reference. The next lifespan builds a new engine. Two application instances do not share an engine.
+
+The engine uses the `postgresql+psycopg` URL built by `URL.create()`. The password is not concatenated into a connection string. The initial pool is SQLAlchemy's `QueuePool`: `pool_size=5`, `max_overflow=5`, `pool_timeout=10`, `pool_pre_ping=True`, and `connect_args={"connect_timeout": 5}`. `echo` is false and `hide_parameters` is true. Recycling and isolation stay at the driver and server defaults. Those pool values are not environment variables. psycopg's own pool is not used.
+
+`pool_pre_ping` checks a pooled connection before it is reused, which recovers a connection whose backend was terminated. It does not make a stopped database available. A request that needs a session fails until PostgreSQL accepts a new connection. The info route does not take a session, so it can succeed while the database is down.
+
+The session dependency creates one synchronous `Session` for each use and closes it before the response is sent. It does not commit. The caller commits a successful write before returning, or rolls the session back. An exception leaves the dependency, and closing the session ends uncommitted work and returns the connection to the pool. One session is not used concurrently across requests, threads, or tasks. Database work belongs in a synchronous path operation. An `async def` path operation must not call blocking session methods on the event loop. Streaming and background work need a lifetime managed for that work; this dependency closes the session before the response body is transmitted.
+
+The `psycopg[binary]` extra installs prebuilt libpq wheels for CPython 3.13 on Intel macOS, Linux amd64, and Linux arm64. The API image does not install system libpq or a compiler. The trade-off is a larger wheel and a libpq build chosen by the psycopg project rather than the base image. The pure-Python implementation is not the one installed when the binary wheel is available.
+
+### PostgreSQL clients
 
 The default Compose project name is the directory name, `marketplace-backend-platform`. Its network is `marketplace-backend-platform_default`. A `-p` project name changes that network name.
 
 From another container on that network, `psql` connects with the password. `-w` disables password prompting. When no usable password is available from `PGPASSWORD` or another non-interactive source, authentication fails and `psql` exits. It does not wait for someone to type a password. `-v ON_ERROR_STOP=1` makes a failed statement return a non-zero status.
 
 ```bash
-docker run --rm --network marketplace-backend-platform_default \
+PGPASSWORD="$APP_DB_PASSWORD" docker run --rm --network marketplace-backend-platform_default \
   -e PGPASSWORD \
   postgres:18.7-trixie \
-  psql -h db -d marketplace -U marketplace_admin -w -v ON_ERROR_STOP=1 \
+  psql -h db -d marketplace -U marketplace_app -w -v ON_ERROR_STOP=1 \
   -c "SELECT current_user, current_database();"
 ```
 
-Export `PGPASSWORD` in the shell before that command. `psql -w` reads that value and does not prompt. An incorrect password is rejected by the server. An unset or empty `PGPASSWORD`, with no other usable credential, makes this command exit non-zero without a prompt. Use the same `-w` and `ON_ERROR_STOP` policy for scripted checks.
+`APP_DB_PASSWORD` is the application login password. `psql -w` reads `PGPASSWORD` and does not prompt. An incorrect password is rejected by the server. An unset or empty `PGPASSWORD`, with no other usable credential, makes this command exit non-zero without a prompt. Use the same `-w` and `ON_ERROR_STOP` policy for scripted checks. The bootstrap superuser is `marketplace_admin`; that check uses `POSTGRES_PASSWORD` and is not the login the API uses.
 
 A shell inside the database container can use the local socket:
 
@@ -312,15 +383,15 @@ docker compose --env-file .env.compose exec db \
 
 The official image's generated `pg_hba.conf` treats local sockets and TCP connections from `127.0.0.1` as `trust`, and it requires `scram-sha-256` for other TCP clients. The `exec` command above uses the local socket, so it does not check `POSTGRES_PASSWORD`. A client that connects to the hostname `db` does check the password. An incorrect password is rejected on that path.
 
-The database health check runs `pg_isready` against `127.0.0.1:5432` with the configured user and database. That probe means the server is accepting connections. It does not authenticate.
+The database healthcheck runs `pg_isready` against `127.0.0.1:5432` and then the read-only role validator. `pg_isready` means the server is accepting connections. The validator means the application role is compatible. Neither step authenticates `APP_DB_PASSWORD`. `service_healthy` is that combined result, and it is what the API waits for.
 
 The named volume `postgres_data` is mounted at `/var/lib/postgresql`. PostgreSQL 18 stores the cluster in a versioned directory under that path. With this image, `PGDATA` is `/var/lib/postgresql/18/docker`. Compose does not override `PGDATA`.
 
 ### Troubleshooting
 
 - `docker info` cannot reach the daemon: start Docker Desktop and wait until the engine is running.
-- Compose reports that `POSTGRES_DB`, `POSTGRES_USER`, or `POSTGRES_PASSWORD` is missing a value: create `.env.compose` from the example, pass `--env-file .env.compose`, and clear any empty exported shell values that override the file.
-- The database stays unhealthy: read `docker compose --env-file .env.compose logs db` and `docker compose --env-file .env.compose ps`. Initialization of a new cluster needs a few seconds. `pg_isready` does not prove that the password is correct.
+- Compose reports that `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, or `APP_DB_PASSWORD` is missing a value: create `.env.compose` from the example, pass `--env-file .env.compose`, and clear any empty exported shell values that override the file.
+- The database stays unhealthy: read `docker compose --env-file .env.compose logs db` and `docker compose --env-file .env.compose ps`. Initialization of a new cluster needs a few seconds. An existing volume whose application role is missing or conflicting stays unhealthy until that role is provisioned or reconciled by hand. `pg_isready` can succeed in that state. `exec` of the provisioning script does not wait for the healthcheck. The healthcheck does not prove that the password is correct.
 - Host port 8000 is already in use: another process is bound to `127.0.0.1:8000`. Stop that process, or run this project with a different host port in an uncommitted local override. The committed Compose file publishes `127.0.0.1:8000`.
 
 ## API
@@ -347,7 +418,7 @@ content-type: application/json
 {"service":"marketplace-backend-platform","api_version":"v1"}
 ```
 
-An unknown path returns `404` and `{"detail":"Not Found"}`. A method other than `GET` on `/api/v1/info` returns `405` and `{"detail":"Method Not Allowed"}`.
+That response does not show that PostgreSQL accepted the application login. An unknown path returns `404` and `{"detail":"Not Found"}`. A method other than `GET` on `/api/v1/info` returns `405` and `{"detail":"Method Not Allowed"}`.
 
 ### Documentation
 
@@ -366,16 +437,32 @@ The application release version in that document comes from the installed projec
 ## Tests
 
 ```bash
-uv run --locked pytest
+uv lock --check
+uv sync --locked
+uv pip check
+uv run --locked python -m pytest -q
 ```
 
-Configuration behavior is covered in `tests/core/test_config.py`. Application construction and documentation availability are covered in `tests/test_app.py`. The versioned API contract is covered in `tests/api/test_info.py`.
+The default pytest command does not need Docker or PostgreSQL. Integration tests are skipped unless `MARKETPLACE_RUN_DB_INTEGRATION=1`. Configuration behavior is covered in `tests/core/test_config.py` and `tests/core/test_database_config.py`. Engine and session construction are covered in `tests/core/test_database.py`. Lifespan and dependency behavior are covered in `tests/test_database_lifecycle.py`. Application construction is covered in `tests/test_app.py`. The versioned API contract is covered in `tests/api/test_info.py`.
+
+The opt-in PostgreSQL checks use disposable Compose projects and containers named with the prefix `marketplace-dbtest-`. They do not remove other projects, containers, or volumes. Build the local image first, from the repository root:
+
+```bash
+docker build -t marketplace-backend-platform:local .
+MARKETPLACE_RUN_DB_INTEGRATION=1 uv run --locked python -m pytest -q tests/integration
+```
+
+Those checks connect over a Docker network, not through a published host port and not only through the database container's local socket. They cover authentication, role attributes, explicit commit and rollback, rollback when a session closes, pool reuse and checkout timeout, stale-connection recovery, a fresh initialization, provisioning an existing cluster without deleting its rows, a password mismatch, a direct or indirect privileged membership, an existing compatible role without memberships, a conflicting or compatible role already present on a volume, and password rotation followed by container recreation. Conflicting roles and existing rows are left in place.
 
 ## Architectural boundaries
 
-The current code owns application construction, typed runtime settings, versioned route registration, one discovery endpoint, and generated API documentation.
+The current code owns application construction, typed runtime settings, versioned route registration, one discovery endpoint, generated API documentation, and the synchronous database engine and session lifecycle.
 
-Persistence, authentication, and marketplace behavior are outside this step.
+Business tables, Alembic migrations, authentication, and marketplace behavior are outside this step.
+
+### Local database limitations
+
+This Compose file is not a production database configuration. The example passwords are public local values. The image trusts local sockets and TCP from `127.0.0.1`. `PUBLIC` still has the privileges shipped by PostgreSQL 18, including `CONNECT` on a new database and `USAGE` on `public`; the application role itself is not granted broad schema or table access. There is no TLS, no backup, no statement timeout, and no row-level security policy. `SecretStr` hides ordinary representations and does not encrypt credentials. One process owns one pool of five connections plus five overflow connections. A healthy `depends_on` condition does not keep the database available after startup.
 
 ## Related Project
 

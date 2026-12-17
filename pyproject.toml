@@ -9,8 +9,10 @@ authors = [
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi>=0.168.1",
+    "psycopg[binary]>=3.3.10,<4",
     "pydantic>=2.14.4,<3",
     "pydantic-settings>=2.16.4,<3",
+    "sqlalchemy>=2.1.10,<2.2",
     "uvicorn>=0.58.0",
 ]
 

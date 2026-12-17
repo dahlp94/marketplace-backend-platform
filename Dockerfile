@@ -2,8 +2,7 @@ FROM python:3.13.18-slim-trixie AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
 
-# Use the interpreter shipped in this image. Do not download Python, and do not
-# consult a managed interpreter that a host .python-version file might select.
+# Use this image's interpreter. Do not download Python or follow a host .python-version.
 ENV UV_PYTHON=/usr/local/bin/python3 \
     UV_PYTHON_DOWNLOADS=never \
     UV_NO_MANAGED_PYTHON=1 \
@@ -13,8 +12,7 @@ ENV UV_PYTHON=/usr/local/bin/python3 \
 
 WORKDIR /build
 
-# Install locked runtime dependencies before the project sources are copied so
-# application edits reuse this layer. The cache mount stays on the builder.
+# Cache locked dependencies independently of application source edits.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=/build/pyproject.toml \
     --mount=type=bind,source=uv.lock,target=/build/uv.lock \
@@ -41,8 +39,7 @@ RUN groupadd --gid 10001 marketplace \
         /usr/local/lib/python3.13/site-packages/pip-*.dist-info \
     && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.13
 
-# Keep the virtual environment at the absolute path recorded by the builder.
-# Root ownership leaves the installation readable and not writable by the runtime user.
+# Keep the builder's absolute virtualenv path. The runtime user can read it and cannot write it.
 COPY --from=builder --chown=root:root /opt/venv /opt/venv
 
 ENV PATH="/opt/venv/bin:${PATH}" \

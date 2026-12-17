@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from marketplace.core.config import Settings
+from tests.support import database_settings_kwargs, production_database_env
 
 _TRUE_VALUES = ("true", "1", "yes", "on", "y", "t")
 _FALSE_VALUES = ("false", "0", "no", "off", "n", "f")
@@ -21,7 +22,11 @@ def test_defaults() -> None:
 
 @pytest.mark.parametrize("environment", ["development", "test", "production"])
 def test_accepted_environments(environment: str) -> None:
-    settings = Settings(environment=environment, _env_file=None)
+    kwargs: dict[str, object] = {"environment": environment, "_env_file": None}
+    if environment == "production":
+        kwargs.update(database_settings_kwargs())
+
+    settings = Settings(**kwargs)
 
     assert settings.environment == environment
 
@@ -46,6 +51,9 @@ def test_prefixed_environment_variable_is_loaded(
     expected: str,
 ) -> None:
     monkeypatch.setenv(variable, value)
+    if expected == "production":
+        for name, env_value in production_database_env().items():
+            monkeypatch.setenv(name, env_value)
 
     settings = Settings(_env_file=None)
 
@@ -309,7 +317,11 @@ def test_malformed_dotenv_statement_is_ignored(
     [("development", True), ("test", True), ("production", False)],
 )
 def test_docs_enabled_follows_environment(environment: str, enabled: bool) -> None:
-    settings = Settings(environment=environment, _env_file=None)
+    kwargs: dict[str, object] = {"environment": environment, "_env_file": None}
+    if environment == "production":
+        kwargs.update(database_settings_kwargs())
+
+    settings = Settings(**kwargs)
 
     assert settings.docs_enabled is enabled
 
