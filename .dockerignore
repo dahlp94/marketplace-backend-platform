@@ -1,0 +1,57 @@
+# Git metadata
+.git
+.github
+
+# Virtual environments
+.venv
+venv
+
+# Dotenv files, including Compose interpolation files.
+# The unsuffixed patterns exclude those names at the context root.
+# The ** patterns exclude the same names in nested directories.
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Python caches and bytecode.
+# Root patterns are kept, and ** patterns cover nested directories.
+__pycache__
+**/__pycache__
+*.py[cod]
+**/*.py[cod]
+*.pyo
+**/*.pyo
+
+# Host interpreter pin. The image selects the base image interpreter explicitly.
+.python-version
+
+# Test caches, coverage, and tests. Tests are not part of the installed package.
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+.coverage.*
+coverage.xml
+htmlcov
+.tox
+.nox
+tests
+
+# Build artifacts
+build
+dist
+*.egg-info
+*.egg
+
+# Editor and operating-system metadata
+.vscode
+.idea
+*.swp
+*.swo
+.DS_Store
+**/.DS_Store
+
+# Logs and local datasets
+*.log
+data
