@@ -8,6 +8,7 @@ from importlib.metadata import version
 from fastapi import FastAPI
 from sqlalchemy.engine import Engine
 
+from marketplace.api.health import health_router
 from marketplace.api.router import api_router
 from marketplace.core.config import Settings
 from marketplace.core.database import (
@@ -76,8 +77,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "name": "Metadata",
                 "description": "Discovery information for the versioned HTTP API.",
             },
+            {
+                "name": "Health",
+                "description": "Process liveness and database readiness.",
+            },
         ],
     )
+    application.include_router(health_router)
     application.include_router(api_router, prefix="/api/v1")
     application.state.settings = resolved_settings
     application.state.database = DatabaseResources(status="uninitialized")

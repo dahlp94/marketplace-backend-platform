@@ -10,7 +10,7 @@ The project emphasizes transactional correctness, concurrency control, API secur
 
 ## Development Status
 
-Implemented the backend foundation using FastAPI with versioned API routing, typed runtime configuration, and synchronous PostgreSQL access through SQLAlchemy and psycopg. Docker Compose runs that process and a PostgreSQL 18 database for local development. The application opens a connection only when a request uses a database session. It does not connect while handling `GET /api/v1/info`. Alembic is configured for the `marketplace` schema with an empty baseline revision. The bootstrap administrator creates that schema and the `marketplace_migrator` login when migration credentials are supplied. Startup does not run migrations. API startup does not require the migration role.
+Implemented the backend foundation using FastAPI with versioned API routing, typed runtime configuration, and synchronous PostgreSQL access through SQLAlchemy and psycopg. Docker Compose runs that process and a PostgreSQL 18 database for local development. The application opens a connection only when a request uses a database session. It does not connect while handling `GET /health` or `GET /api/v1/info`. `GET /ready` runs `SELECT 1` with the application login. Alembic is configured for the `marketplace` schema with an empty baseline revision. The bootstrap administrator creates that schema and the `marketplace_migrator` login when migration credentials are supplied. Startup does not run migrations. API startup does not require the migration role.
 
 Implemented now:
 
@@ -25,6 +25,8 @@ Implemented now:
 - Request-local session dependency in `marketplace.api.dependencies`
 - Central API router mounted at `/api/v1`
 - `GET /api/v1/info`, which does not use the database
+- `GET /health`, which reports process liveness and does not use the database
+- `GET /ready`, which probes the application database with `SELECT 1`
 - Generated OpenAPI schema, Swagger UI, and ReDoc in development and test
 - Configuration, lifecycle, and API checks
 - Multi-stage API image
@@ -32,7 +34,6 @@ Implemented now:
 
 Planned for later steps:
 
-- Health and readiness endpoints
 - The broader automated test suite, linting, type checking, and CI
 - Authentication and authorization
 - Customers, sellers, catalog, carts, orders, payments, and inventory
@@ -47,10 +48,10 @@ PostgreSQL is the system of record for later marketplace data. This step connect
 A request is handled as follows:
 
 1. Uvicorn accepts the TCP connection and calls the FastAPI application through ASGI.
-2. FastAPI matches the method and path against routes on the central API router.
-3. `GET /api/v1/info` returns an `ApiInfoResponse`, which FastAPI serializes to JSON.
+2. FastAPI matches the method and path.
+3. `GET /health` returns a `HealthResponse` without using the database. `GET /ready` probes PostgreSQL and returns a `ReadinessResponse`, or an unavailable response when the probe fails. `GET /api/v1/info` returns an `ApiInfoResponse`. FastAPI serializes each response model to JSON.
 
-`/api/v1` is applied once, where the router is mounted. Endpoint functions declare paths relative to that prefix. Future domain routers should be included on `api_router` in `src/marketplace/api/router.py`.
+`/api/v1` is applied once, where the versioned router is mounted. Endpoint functions on that router declare paths relative to that prefix. Future domain routers should be included on `api_router` in `src/marketplace/api/router.py`. Liveness and readiness are registered on `health_router` with no prefix.
 
 ## Technology Stack
 
@@ -384,7 +385,7 @@ Start the API and the database:
 docker compose --env-file .env.compose up --build
 ```
 
-`docker compose --env-file .env.compose up --build api` also starts `db`. The API waits until the database service is healthy. The healthcheck command is `pg_isready` and then the read-only role validator. `pg_isready` only reports that the server accepts connections. The validator exits successfully only when `marketplace_app` matches the application login. It does not authenticate, and it does not prove that `APP_DB_PASSWORD` matches the stored password. Compose will not start the API while that command fails, including when an existing volume has a missing or conflicting application role. The API process still does not connect during startup. `GET /api/v1/info` does not use the database, so a successful info response is not evidence that PostgreSQL accepted the application password. A healthy dependency does not mean PostgreSQL will remain available.
+`docker compose --env-file .env.compose up --build api` also starts `db`. The API waits until the database service is healthy. The healthcheck command is `pg_isready` and then the read-only role validator. `pg_isready` only reports that the server accepts connections. The validator exits successfully only when `marketplace_app` matches the application login. It does not authenticate, and it does not prove that `APP_DB_PASSWORD` matches the stored password. Compose will not start the API while that command fails, including when an existing volume has a missing or conflicting application role. The API process still does not connect during startup. `GET /health` and `GET /api/v1/info` do not use the database, so either response can succeed while PostgreSQL is down. `GET /ready` runs `SELECT 1` with the application login and returns 503 when that probe fails. A healthy dependency does not mean PostgreSQL will remain available.
 
 Container status:
 
@@ -520,11 +521,11 @@ Then write that same literal value to `.secrets/marketplace_migration_db_passwor
 
 ### Engine, pool, and sessions
 
-`create_app()` stores settings and registers a lifespan. It does not open a socket or a database connection. When the lifespan starts, a configured application builds one SQLAlchemy engine and one `sessionmaker` on a worker thread. An unconfigured application records that no database is enabled. Startup does not run `SELECT 1` and does not retry. Shutdown calls `Engine.dispose()` and clears the application reference. The next lifespan builds a new engine. Two application instances do not share an engine.
+`create_app()` stores settings and registers a lifespan. It does not open a socket or a database connection. When the lifespan starts, a configured application builds one SQLAlchemy engine and one `sessionmaker` on a worker thread. An unconfigured application records that no database is enabled. Startup does not run `SELECT 1` and does not retry. `GET /ready` runs that statement on the application session when the route is called. Shutdown calls `Engine.dispose()` and clears the application reference. The next lifespan builds a new engine. Two application instances do not share an engine.
 
 The engine uses the `postgresql+psycopg` URL built by `URL.create()`. The password is not concatenated into a connection string. The initial pool is SQLAlchemy's `QueuePool`: `pool_size=5`, `max_overflow=5`, `pool_timeout=10`, `pool_pre_ping=True`, and `connect_args={"connect_timeout": 5}`. `echo` is false and `hide_parameters` is true. Recycling and isolation stay at the driver and server defaults. Those pool values are not environment variables. psycopg's own pool is not used.
 
-`pool_pre_ping` checks a pooled connection before it is reused, which recovers a connection whose backend was terminated. It does not make a stopped database available. A request that needs a session fails until PostgreSQL accepts a new connection. The info route does not take a session, so it can succeed while the database is down.
+`pool_pre_ping` checks a pooled connection before it is reused, which recovers a connection whose backend was terminated. It does not make a stopped database available. A request that needs a session fails until PostgreSQL accepts a new connection. `GET /health` and `GET /api/v1/info` do not take a session, so they can succeed while the database is down. `GET /ready` takes one application session and runs `SELECT 1`.
 
 The session dependency creates one synchronous `Session` for each use and closes it before the response is sent. It does not commit. The caller commits a successful write before returning, or rolls the session back. An exception leaves the dependency, and closing the session ends uncommitted work and returns the connection to the pool. One session is not used concurrently across requests, threads, or tasks. Database work belongs in a synchronous path operation. An `async def` path operation must not call blocking session methods on the event loop. Streaming and background work need a lifetime managed for that work; this dependency closes the session before the response body is transmitted.
 
@@ -570,6 +571,8 @@ The named volume `postgres_data` is mounted at `/var/lib/postgresql`. PostgreSQL
 
 | Method | Path | Result |
 | --- | --- | --- |
+| `GET` | `/health` | `200` JSON liveness status. Does not use the database. |
+| `GET` | `/ready` | `200` JSON when the database probe succeeds. `503` JSON when it does not. |
 | `GET` | `/api/v1/info` | `200` JSON service description |
 | `GET` | `/openapi.json` | OpenAPI schema |
 | `GET` | `/docs` | Swagger UI |
@@ -591,6 +594,51 @@ content-type: application/json
 ```
 
 That response does not show that PostgreSQL accepted the application login. An unknown path returns `404` and `{"detail":"Not Found"}`. A method other than `GET` on `/api/v1/info` returns `405` and `{"detail":"Method Not Allowed"}`.
+
+### Liveness
+
+`GET /health` reports that the process can answer HTTP. It does not acquire a database connection, and it does not depend on database settings. Orchestrators can call it while PostgreSQL is stopped. The route is mounted at the application root, outside `/api/v1`.
+
+```bash
+curl -i http://127.0.0.1:8000/health
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+
+{"status":"ok"}
+```
+
+### Readiness
+
+`GET /ready` reports whether this process can use its application database. It borrows one synchronous session from the existing application session dependency and runs `SELECT 1`. The session is closed before the response is sent, and the probe does not commit. The route uses the application login from `MARKETPLACE_DB_USER` and `MARKETPLACE_DB_PASSWORD`. It does not use the migration login or migration password.
+
+A successful probe returns 200. The response is 503 when database settings are incomplete, the application lifespan has no session factory, the pool cannot check out a connection, or the statement fails. The body is the same in each of those cases. It does not include the exception message, a connection string, or credentials. OpenAPI documents the 503 response as `UnavailableResponse`.
+
+```bash
+curl -i http://127.0.0.1:8000/ready
+```
+
+Success:
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+
+{"status":"ready"}
+```
+
+Database unavailable:
+
+```http
+HTTP/1.1 503 Service Unavailable
+content-type: application/json
+
+{"status":"unavailable"}
+```
+
+These responses use the same compact JSON encoding as `GET /api/v1/info`.
 
 ### Documentation
 
@@ -615,7 +663,7 @@ uv pip check
 uv run --locked python -m pytest -q
 ```
 
-The default pytest command does not need Docker or PostgreSQL. Integration tests are skipped unless `MARKETPLACE_RUN_DB_INTEGRATION=1`. Configuration behavior is covered in `tests/core/test_config.py` and `tests/core/test_database_config.py`. Engine and session construction are covered in `tests/core/test_database.py`. Migration settings, password files, metadata naming, and the Alembic environment are covered in `tests/core/test_migration_config.py`, `tests/db/test_metadata.py`, and `tests/migrations/test_alembic.py`. Those checks do not need a running database. Lifespan and dependency behavior are covered in `tests/test_database_lifecycle.py`. Application construction is covered in `tests/test_app.py`. The versioned API contract is covered in `tests/api/test_info.py`.
+The default pytest command does not need Docker or PostgreSQL. Integration tests are skipped unless `MARKETPLACE_RUN_DB_INTEGRATION=1`. Configuration behavior is covered in `tests/core/test_config.py` and `tests/core/test_database_config.py`. Engine and session construction are covered in `tests/core/test_database.py`. Migration settings, password files, metadata naming, and the Alembic environment are covered in `tests/core/test_migration_config.py`, `tests/db/test_metadata.py`, and `tests/migrations/test_alembic.py`. Those checks do not need a running database. Lifespan and dependency behavior are covered in `tests/test_database_lifecycle.py`. Application construction is covered in `tests/test_app.py`. The versioned API contract is covered in `tests/api/test_info.py`. Liveness and readiness are covered in `tests/api/test_health.py` and do not need a running database. The opt-in PostgreSQL checks include a readiness probe against a disposable database.
 
 The opt-in PostgreSQL checks use disposable Compose projects and containers named with the prefix `marketplace-dbtest-`. They do not remove other projects, containers, or volumes. Build the local image first, from the repository root:
 
@@ -624,11 +672,11 @@ docker build -t marketplace-backend-platform:local .
 MARKETPLACE_RUN_DB_INTEGRATION=1 uv run --locked python -m pytest -q tests/integration
 ```
 
-Those checks connect over a Docker network, not through a published host port and not only through the database container's local socket. They cover authentication, role attributes, explicit commit and rollback, rollback when a session closes, pool reuse and checkout timeout, stale-connection recovery, a fresh initialization, provisioning an existing cluster without deleting its rows, a password mismatch, a direct or indirect privileged membership, an existing compatible role without memberships, a conflicting or compatible role already present on a volume, and password rotation followed by container recreation. Migration checks cover both logins, schema ownership, effective privileges, upgrade and downgrade, and transactional rollback. They also compare temporary metadata with a disposable database under the ordinary search path and under a migration-role search path of `marketplace, public`, and they reject unsafe global and schema-scoped default privileges before the version table exists. A rejected provisioning run is compared with the catalog state from before the run. Conflicting roles and existing rows are left in place.
+Those checks connect over a Docker network, not through a published host port and not only through the database container's local socket. They cover authentication, role attributes, explicit commit and rollback, rollback when a session closes, pool reuse and checkout timeout, stale-connection recovery, a fresh initialization, provisioning an existing cluster without deleting its rows, a password mismatch, a direct or indirect privileged membership, an existing compatible role without memberships, a conflicting or compatible role already present on a volume, password rotation followed by container recreation, and `GET /health` together with `GET /ready` while PostgreSQL starts, stops, and accepts connections again. Migration checks cover both logins, schema ownership, effective privileges, upgrade and downgrade, and transactional rollback. They also compare temporary metadata with a disposable database under the ordinary search path and under a migration-role search path of `marketplace, public`, and they reject unsafe global and schema-scoped default privileges before the version table exists. A rejected provisioning run is compared with the catalog state from before the run. Conflicting roles and existing rows are left in place.
 
 ## Architectural boundaries
 
-The current code owns application construction, typed runtime settings, versioned route registration, one discovery endpoint, generated API documentation, the synchronous database engine and session lifecycle, shared SQLAlchemy metadata, the Alembic environment, and provisioning of the migration login and `marketplace` schema. The baseline revision does not create business tables.
+The current code owns application construction, typed runtime settings, versioned route registration, one discovery endpoint, liveness and readiness endpoints, generated API documentation, the synchronous database engine and session lifecycle, shared SQLAlchemy metadata, the Alembic environment, and provisioning of the migration login and `marketplace` schema. The baseline revision does not create business tables.
 
 Business tables, authentication, and marketplace behavior are outside this step.
 
