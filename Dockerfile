@@ -41,11 +41,15 @@ RUN groupadd --gid 10001 marketplace \
 
 # Keep the builder's absolute virtualenv path. The runtime user can read it and cannot write it.
 COPY --from=builder --chown=root:root /opt/venv /opt/venv
+# Alembic reads [tool.alembic] from the working directory or ALEMBIC_CONFIG.
+# This file has no credentials. The installed package supplies the migration files.
+COPY --from=builder --chown=root:root /build/pyproject.toml /home/marketplace/pyproject.toml
 
 ENV PATH="/opt/venv/bin:${PATH}" \
     HOME=/home/marketplace \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    ALEMBIC_CONFIG=/home/marketplace/pyproject.toml
 
 USER marketplace
 

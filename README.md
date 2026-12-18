@@ -10,7 +10,7 @@ The project emphasizes transactional correctness, concurrency control, API secur
 
 ## Development Status
 
-Implemented the backend foundation using FastAPI with versioned API routing, typed runtime configuration, and synchronous PostgreSQL access through SQLAlchemy and psycopg. Docker Compose runs that process and a PostgreSQL 18 database for local development. The application opens a connection only when a request uses a database session. It does not connect while handling `GET /api/v1/info`.
+Implemented the backend foundation using FastAPI with versioned API routing, typed runtime configuration, and synchronous PostgreSQL access through SQLAlchemy and psycopg. Docker Compose runs that process and a PostgreSQL 18 database for local development. The application opens a connection only when a request uses a database session. It does not connect while handling `GET /api/v1/info`. Alembic is configured for the `marketplace` schema with an empty baseline revision. The bootstrap administrator creates that schema and the `marketplace_migrator` login when migration credentials are supplied. Startup does not run migrations. API startup does not require the migration role.
 
 Implemented now:
 
@@ -18,6 +18,10 @@ Implemented now:
 - Application factory `create_app()`; database resources are created in the ASGI lifespan and are not contacted during construction
 - Typed settings in `marketplace.core.config`, including optional database settings
 - Synchronous SQLAlchemy engine and session factory in `marketplace.core.database`
+- Shared SQLAlchemy `DeclarativeBase` and metadata in `marketplace.db`
+- Alembic environment in the `marketplace.migrations` package, with an empty baseline revision
+- Migration login `marketplace_migrator`, schema `marketplace` owned by that login, and one-off Alembic commands in the API image
+- Migration settings that are separate from application settings and FastAPI startup
 - Request-local session dependency in `marketplace.api.dependencies`
 - Central API router mounted at `/api/v1`
 - `GET /api/v1/info`, which does not use the database
@@ -28,7 +32,6 @@ Implemented now:
 
 Planned for later steps:
 
-- Alembic
 - Health and readiness endpoints
 - The broader automated test suite, linting, type checking, and CI
 - Authentication and authorization
@@ -37,9 +40,9 @@ Planned for later steps:
 
 ## Architecture
 
-The application is a modular monolith. HTTP routing lives under `src/marketplace/api`. Runtime configuration and database infrastructure live in `src/marketplace/core`. Application construction lives in `src/marketplace/main.py`.
+The application is a modular monolith. HTTP routing lives under `src/marketplace/api`. Runtime configuration and database infrastructure live in `src/marketplace/core`. Shared SQLAlchemy metadata lives in `src/marketplace/db`. Alembic lives in `src/marketplace/migrations`. Application construction lives in `src/marketplace/main.py`.
 
-PostgreSQL is the system of record for later marketplace data. This step connects with SQLAlchemy's synchronous psycopg dialect. It does not define business tables or migrations. The Compose database service is local infrastructure only.
+PostgreSQL is the system of record for later marketplace data. This step connects with SQLAlchemy's synchronous psycopg dialect. It does not define business tables. The migration history starts at an empty baseline. The Compose database service is local infrastructure only.
 
 A request is handled as follows:
 
@@ -61,6 +64,7 @@ A request is handled as follows:
 - Pydantic Settings 2.16.4, a direct runtime dependency for typed configuration
 - SQLAlchemy 2.1.10, a direct runtime dependency for synchronous engines and sessions
 - psycopg 3.3.10 with the `binary` extra, the PostgreSQL driver
+- Alembic 1.20.1, a direct runtime dependency for database migrations
 - Git
 - Docker Engine with Docker Compose v2, for the local API and PostgreSQL containers
 - PostgreSQL 18, as the local database service
@@ -74,7 +78,6 @@ These support the current smoke checks. They are not the full test framework pla
 
 ### Planned
 
-- Alembic
 - Redis
 - Celery
 - RabbitMQ
@@ -171,6 +174,138 @@ Development and test may omit every database variable. The copied `.env.example`
 `Settings` stores the password as a Pydantic `SecretStr`. Ordinary `repr`, string conversion, and JSON serialization show `**********` instead of the password. `hide_input_in_errors=True` keeps parsed inputs out of printed validation errors. `SecretStr` does not encrypt the password. Code that calls `get_secret_value()`, a database log, or a structured exception object can still expose it. The application does not log the password or a rendered connection string.
 
 The host and the Compose network use different addresses. A process on the host would use a published hostname such as `localhost`, but Compose does not publish port 5432, so the host cannot reach the Compose database. The API container uses `MARKETPLACE_DB_HOST=db`, which is the database service name on the Compose network. Do not put `POSTGRES_*` variables in the application `.env` file. Unknown keys in that file are rejected.
+
+## Database migrations
+
+Alembic manages the `marketplace` schema. The application metadata lives on `Base` in `marketplace.db.base`. That class is a SQLAlchemy 2 `DeclarativeBase` with one `MetaData` object. Its default schema is `marketplace`. No business models are registered yet.
+
+`register_models()` in that module is the registration point. When a domain model module is added, import it there. Alembic calls `register_models()` before it reads `Base.metadata`. There is no package scan and no `metadata.create_all()`.
+
+Constraint names are produced by the metadata naming convention:
+
+| Object | Pattern |
+| --- | --- |
+| Primary key | `pk_<table>` |
+| Foreign key | `fk_<table>_<columns>_<referenced_table>` |
+| Unique constraint | `uq_<table>_<columns>` |
+| Index | `ix_<table>_<columns>` |
+| Check constraint | `ck_<table>_<constraint_name>` |
+
+Multiple columns are joined with `_` in constraint order. A check constraint must be given an explicit name. SQLAlchemy uses that name in the pattern above. An unnamed check constraint is rejected.
+
+Revision scripts live in `src/marketplace/migrations/versions/`. `[tool.alembic]` in `pyproject.toml` sets the script location to the installed package resource `marketplace:migrations`. There is no `alembic.ini`, and the tracked configuration does not contain a database URL.
+
+The baseline revision is empty. It has no parent. It does not create the schema, a role, or tables. The bootstrap administrator creates schema `marketplace` and makes `marketplace_migrator` its owner before an online upgrade. Alembic then creates `marketplace.alembic_version` in that schema. The connected migration login owns that table. `marketplace_app` receives `USAGE` on the schema and does not receive access to the version table.
+
+`[tool.alembic]` in `pyproject.toml` is the Alembic configuration. The runtime image copies that file to `/home/marketplace/pyproject.toml` and sets `ALEMBIC_CONFIG` to the same path. The file contains no database URL and no password. Alembic loads `script_location = marketplace:migrations` from it and reads `env.py`, `script.py.mako`, and the revision scripts from the installed package. A source checkout is not mounted into the image.
+
+`alembic heads` is the newest revision in the files. `alembic history` lists those revisions. `alembic current` reads `marketplace.alembic_version` from a database. Head and current are the same only after an online `upgrade head` has been applied. Until then, current is not a file-history command.
+
+These commands do not connect and do not need migration or application credentials:
+
+```bash
+uv run --locked alembic heads
+uv run --locked alembic history
+uv run --locked alembic upgrade head --sql
+```
+
+`upgrade head --sql` prints PostgreSQL SQL for moving from an empty database to head, including the schema-qualified version table. It does not apply that SQL. `alembic revision -m "..."` writes a new file from `script.py.mako` and also does not connect, unless `--autogenerate` is added.
+
+These commands open a migration connection. They require the provisioned schema, the `marketplace_migrator` login, and a reachable database. Compose does not publish port 5432, so a process on the host cannot open that connection to the Compose database. Use the one-off container commands below for the Compose cluster. Use the host commands when `MARKETPLACE_DB_HOST` is a database the host can reach.
+
+```bash
+uv run --locked alembic upgrade head
+uv run --locked alembic current
+uv run --locked alembic check
+uv run --locked alembic downgrade -1
+uv run --locked alembic downgrade base
+uv run --locked alembic revision --autogenerate -m "describe the change"
+```
+
+`alembic check` prints `No new upgrade operations detected.` when `Base.metadata` matches the `marketplace` schema. The version table is excluded from that comparison. Autogenerate compares `Base.metadata` with the database and writes a draft revision. Review that draft before using it. Reflection is limited to the `marketplace` schema. Other PostgreSQL schemas, including `public`, are excluded. Run autogenerate from a checkout or another writable directory. The installed package in the image is owned by root, so the image is not the place to write a new revision. FastAPI startup does not call Alembic.
+
+Online autogenerate uses the migration engine. That engine passes `search_path=public` as a connection startup option, before SQLAlchemy reads `current_schema()` and Alembic replaces the current schema with `None` in the name filter. `marketplace` therefore stays an explicit schema in both reflection and metadata comparison, including when the migration role's stored search path lists `marketplace` first. The startup option applies only to that migration session. It does not change the role or the database, and the FastAPI engine does not set it. Offline SQL generation does not open a connection.
+
+Run one Alembic process at a time. This project does not take an advisory lock, and it does not run migrations from more than one process. Two overlapping upgrades can both read the same version and try to apply the next revision.
+
+PostgreSQL runs the migration in one transaction (`transactional_ddl` is enabled). A failure rolls that transaction back: objects created by the failed revision are removed, and `marketplace.alembic_version` stays on the last committed revision. Fix the revision and run `upgrade head` again. Do not edit the version table by hand. This project does not use autocommit migrations, concurrent index builds, or a custom transaction wrapper. A migration that disables transactional DDL would not have this rollback.
+
+`downgrade -1` moves one step toward the base. `downgrade base` runs every downgrade until no revision remains. The baseline downgrade is empty, so it does not drop the `marketplace` schema. Alembic removes the version row. A later upgrade stamps the version again. Destructive downgrades are not a backup. A future downgrade that drops a column or a table deletes the data in it. Take a database backup before a downgrade that can destroy data, and prefer expand-and-contract changes: add the new shape while the old one still works, move readers and writers, then remove the old shape in a later revision.
+
+The supported Compose migration command is a one-off container. It uses the API image and the password file `.secrets/marketplace_migration_db_password`. `compose.alembic.yaml` mounts that file into the one-off container only. The container starts as root, copies the bytes to a mode `0400` file owned by uid 10001, and runs the command as that user. Compose does not read `.env.migration`, so a `$` in the password file stays the character the Python loader reads. Do not include `compose.alembic.yaml` with `up`. The entrypoint refuses `uvicorn`. Including that file with `up` would attach the migration secret to the API service.
+
+```bash
+docker compose --env-file .env.compose \
+  -f compose.yaml -f compose.alembic.yaml \
+  run --rm api alembic upgrade head
+```
+
+The same prefix works for `heads`, `history`, `current`, `check`, `downgrade -1`, `downgrade base`, and `upgrade head --sql`. Offline commands do not need the extra Compose file or a database. The service environment sets `MARKETPLACE_DB_HOST=db`. Compose does not load `.env.migration`, so a host written there is used only by a process on the host.
+
+Production runs the same image as a one-off job with the migration secret supplied only to that job. The API service does not receive it, and the process does not migrate during startup. Keep one runner. Review autogenerate output before it is applied. Expand and contract so a running application never depends on a column or table that the same deploy drops.
+
+### Migration credentials
+
+Online commands use `MigrationSettings` in `marketplace.core.migration_config`. That model is not loaded by `Settings` or by application startup. FastAPI can start when the migration password is missing or invalid.
+
+| Variable | Required online | Default |
+| --- | --- | --- |
+| `MARKETPLACE_DB_HOST` | Yes | none |
+| `MARKETPLACE_DB_PORT` | No | `5432` |
+| `MARKETPLACE_DB_NAME` | Yes | none |
+| `MARKETPLACE_MIGRATION_DB_USER` | Yes | none |
+| `MARKETPLACE_MIGRATION_DB_PASSWORD` | One of the two password sources | none |
+| `MARKETPLACE_MIGRATION_DB_PASSWORD_FILE` | One of the two password sources | none |
+
+The intended migration username is `marketplace_migrator`. `MARKETPLACE_DB_USER` and `MARKETPLACE_DB_PASSWORD` are application credentials. Host, port, and database name are the application database location. The migration username and password are separate.
+
+Set exactly one password source. If a direct password and a password file are both visible after source precedence is applied, loading fails. A value in a lower-precedence source still counts. To switch sources, remove the other one from the constructor, the environment, and `.env.migration`.
+
+Within one channel, the first source in this list wins:
+
+1. Arguments passed to `MigrationSettings(...)` or `MigrationSettings.model_validate()`.
+2. Operating-system environment variables.
+3. `.env.migration`, read once with `${...}` expansion disabled.
+4. `MARKETPLACE_DB_HOST`, `MARKETPLACE_DB_PORT`, and `MARKETPLACE_DB_NAME` in `.env`. The application username and password in that file are ignored.
+5. Port `5432` when the port is omitted.
+
+`_env_file=None` skips both dotenv files. `model_validate()` calls the same constructor, including when the mapping is empty, so that call reads the environment and the dotenv files. A mapping may include `_env_file`. A missing `.env.migration` does not by itself fail when the environment already has the required values. Empty, whitespace-only, and NUL values are rejected. Unknown non-empty keys in `.env.migration` are rejected without printing the value. Application `.env` parsing is unchanged, and `MARKETPLACE_MIGRATION_*` keys in that file are still rejected.
+
+The password may contain spaces, URL-reserved characters, quotes, backslashes, percent signs, dollar signs, and `${...}` text. Those characters stay literal for an environment variable, for an unquoted, single-quoted, or double-quoted `.env.migration` value, and for a password file. A defined or undefined `${...}` name is not substituted. `.env.migration` is not parsed a second time by the default dotenv loader.
+
+Create the local migration file from the example. Do not commit the copy:
+
+```bash
+cp .env.migration.example .env.migration
+```
+
+`.env.migration` is gitignored. `.env.migration.example` is tracked and contains no real password. The example leaves the direct password set and shows the file path as a comment, so copying it does not select both sources.
+
+Create the file Compose mounts. That directory is gitignored and excluded from the image build. A quoted heredoc keeps `$`, quotes, and `${...}` literal, and it writes one trailing newline:
+
+```bash
+mkdir -p .secrets
+umask 077
+cat > .secrets/marketplace_migration_db_password <<'EOF'
+replace-with-a-local-migration-password
+EOF
+```
+
+For a host Alembic command that uses this same file, comment `MARKETPLACE_MIGRATION_DB_PASSWORD` in `.env.migration` and uncomment `MARKETPLACE_MIGRATION_DB_PASSWORD_FILE`. Leave the direct password unset. Compose does not read `.env.migration`. It mounts the file above.
+
+A password file is one UTF-8 line. The loader reads the bytes and decodes them as strict UTF-8. It does not expand variables, shell quotes, or Compose substitutions. A final LF or CRLF is removed. A final CR by itself is rejected. Any other line break, including a second newline or a Unicode line separator, is rejected. NUL is rejected. An empty or whitespace-only result is rejected. Spaces and tabs around a real password are kept. `strip()` is not applied to an accepted password. A missing path, a directory, an unreadable file, and invalid UTF-8 fail without including the file contents in the error. The local path used by the example is `.secrets/marketplace_migration_db_password`. That directory is gitignored and excluded from the Docker build context. Do not commit a real file there.
+
+Compose and the provisioning script read those same file bytes. `compose.migration.yaml` and `compose.alembic.yaml` mount `.secrets/marketplace_migration_db_password` and set `MARKETPLACE_MIGRATION_DB_PASSWORD_FILE` to `/run/marketplace/migration_db_password` inside the container. The direct password is not set on those paths. This Compose release mounts a file secret as root with mode `0600` and ignores secret `uid`, `gid`, and `mode`. The database entrypoint copies the bytes to a mode `0400` file owned by `postgres` before PostgreSQL switches users. The Alembic entrypoint copies them to a mode `0400` file owned by uid 10001 and then switches to that user. The long-running API service does not receive the variable or either path.
+
+A direct `MARKETPLACE_MIGRATION_DB_PASSWORD` still works for a host process, and for a container that receives that variable and not the file variable. Do not set both. `.env.migration` remains the host dotenv file. Compose does not load it. A `$` in that file is literal for the Python loader.
+
+The loader wraps a `str`, UTF-8 `bytes`, or `SecretStr` password as `SecretStr` before pydantic-settings records source values. A constructor key that matches `migration_db_password` in any letter case is that field and is sealed the same way. A constructor key that matches `MARKETPLACE_MIGRATION_DB_PASSWORD` in any letter case is rejected, and supplying more than one of these password keys is rejected. Those rejected values are left out of the error and out of settings source debug logs. The operating-system variable of that name remains the environment password source. Other password types are rejected. With `PYDANTIC_SETTINGS_DEBUG` enabled and `pydantic_settings` logging at `DEBUG`, the source diagnostic shows `SecretStr('**********')` for the migration password. That switch is unchanged for application settings, and migration loading does not disable logging or change process-wide debug flags.
+
+`str`, `repr`, and `model_dump_json()` on a loaded `MigrationSettings` hide the password. `get_secret_value()` still returns it. `hide_input_in_errors=True` still hides inputs in the printed error. It is not the structured-error control. `MigrationSettings()` and `model_validate()` replace a validation error with one that keeps field locations, error types, and messages. Password inputs are omitted. A missing-field input is the whole submitted mapping, so that input is omitted too. Scalar inputs for other fields, such as an invalid port, remain. `__cause__` and `__context__` on the replacement are unset. `model_validate()` uses this constructor, so it reads the same environment variables and dotenv files, and mapping keys win over those sources.
+
+The migration URL is built with `URL.create()`. The migration engine uses `NullPool`, `echo=False`, `hide_parameters=True`, the same `connect_timeout` as the application engine, and a session `search_path` of `public`. It does not log the password. It is not the FastAPI pool, and it is disposed when the command finishes, including when the command fails. Offline SQL generation uses a credential-free URL and does not load migration settings.
+
+`.dockerignore` excludes `.env.*`, which includes `.env.migration`, and `.secrets`, so neither the dotenv password nor the password file is part of the image build context. Compose mounts the password file when a migration command asks for it. The image build does not copy it.
 
 ## Run the application
 
@@ -301,11 +436,38 @@ Inside the Compose network the API hostname is `api`. On the host, use `127.0.0.
 
 The database service uses the official `postgres:18.7-trixie` image and its default entrypoint. Compose does not publish port 5432. Containers on the Compose network reach it at the hostname `db`, port 5432. There is no host endpoint at `127.0.0.1:5432`. The API container uses that hostname. A process on the host does not.
 
-The bootstrap superuser comes from `POSTGRES_USER`. The API uses the separate login `marketplace_app`. On a new data directory, `docker/postgres/init/01-create-app-role.sh` runs from `/docker-entrypoint-initdb.d`. The file is mounted read-only and must stay executable so the image runs it with Bash. The role is `LOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, and `NOBYPASSRLS`. It does not own the database and has no membership in another role. The script grants `CONNECT` on the application database. It does not create schemas, business tables, or a migration role.
+The bootstrap superuser comes from `POSTGRES_USER`. The API uses the separate login `marketplace_app`. Alembic uses `marketplace_migrator`. On a new data directory, `docker/postgres/init/01-create-app-role.sh` runs from `/docker-entrypoint-initdb.d`. The file is mounted read-only and must stay executable so the image runs it with Bash. Both logins are `LOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, and `NOBYPASSRLS`. Neither owns the database, and neither has a membership in another role. The script grants `CONNECT` on the application database to the application login. It does not create business tables.
 
-The official image runs scripts in `/docker-entrypoint-initdb.d` only when the data directory is empty. An existing volume does not run `01-create-app-role.sh` again.
+The migration login and schema `marketplace` are created when the database container can read the migration password file and `MARKETPLACE_MIGRATION_DB_USER` is `marketplace_migrator`. A container that is given only `MARKETPLACE_MIGRATION_DB_PASSWORD`, with the file variable unset, still provisions from that variable. The Compose overlay uses the file. The schema owner is `marketplace_migrator`. The script grants that login `CONNECT` and grants `marketplace_app` `USAGE` on the schema. It does not grant `CREATE` on the schema to the application login, it does not grant access to `marketplace.alembic_version`, and it does not install default privileges. `PUBLIC` keeps the PostgreSQL 18 database defaults, including `CONNECT` and `TEMPORARY`. The script does not revoke those. It fails if `PUBLIC` or either login has `CREATE` on schema `public`, or if `PUBLIC` or either login has `CREATE` on the database. The database check for `PUBLIC` applies even when those logins do not exist yet.
 
-The database healthcheck is one shell command: `pg_isready` against `127.0.0.1:5432`, then `/usr/local/bin/validate-app-role.sh --require`. Compose reports `service_healthy` only when that command exits 0. The API service uses `depends_on` with `condition: service_healthy`, so it does not start while the command fails. `pg_isready` does not authenticate and does not inspect roles. The validator is the same read-only check the provisioning script uses. It exits 0 only when `marketplace_app` can log in, is not a superuser, cannot create databases or roles, is not a replication role, cannot bypass row-level security, does not own the application database, and has no explicit membership in another role. A membership is rejected even when the privileged role is reached only through an intermediate role. The validator does not revoke memberships, change passwords, rotate credentials, or delete data. It does not check `APP_DB_PASSWORD`.
+Before any role creation or grant, the script reads role attributes, memberships, database privileges, schema ownership, and default privileges. Global default privileges are rows in `pg_default_acl` whose namespace is 0. Schema-specific rows name a schema. PostgreSQL adds the schema-specific grants to the global grants for the role that creates the object; a schema grant does not cancel a global grant. For objects `marketplace_migrator` will create, a table privilege (including `MAINTAIN`) or a sequence privilege is rejected when the grantee is `marketplace_app`, `PUBLIC`, or a role whose privileges `marketplace_app` can use. Defaults for another creator, another schema, or an unrelated grantee stay in place. This check runs before `marketplace.alembic_version` exists. The script does not revoke or rewrite default privileges.
+
+A rejected preflight exits without creating roles, grants, or the schema. Passwords and existing rows stay as they were. When the checks pass, `CONNECT`, creation of schema `marketplace`, and `USAGE` commit as one transaction. Creating a login is a separate commit: password authentication opens a second connection, and that connection cannot see an uncommitted role. If a role commit succeeds and a later step fails, the role remains and its password is unchanged. The next run reuses it. Authentication and role creation are not one atomic transaction. Nothing is revoked, and incompatible ownership is not repaired.
+
+`compose.yaml` does not pass the migration password or mount the password file. Fresh provisioning uses a second Compose file that mounts `.secrets/marketplace_migration_db_password` into the database service only. Create that file before this command:
+
+```bash
+docker compose --env-file .env.compose \
+  -f compose.yaml -f compose.migration.yaml \
+  up --build
+```
+
+Without `compose.migration.yaml`, the database still starts, `marketplace_app` is still created, and the API can still start. The migration role is absent until you supply the password and run the script. API startup does not require the migration role. The healthcheck still checks only `marketplace_app`.
+
+The official image runs scripts in `/docker-entrypoint-initdb.d` only when the data directory is empty. An existing volume does not run `01-create-app-role.sh` again. Recreate the database container with the migration file, without deleting the volume, so the container copies the current password file, then run the script:
+
+```bash
+docker compose --env-file .env.compose \
+  -f compose.yaml -f compose.migration.yaml \
+  up -d --force-recreate
+docker compose --env-file .env.compose \
+  -f compose.yaml -f compose.migration.yaml \
+  exec -T db /docker-entrypoint-initdb.d/01-create-app-role.sh
+```
+
+Do not add `-v`. Rows already in the volume stay in place. If the migration role or schema is incompatible, the script exits without changing that role, its password, its memberships, or schema ownership.
+
+The database healthcheck is one shell command: `pg_isready` against `127.0.0.1:5432`, then `/usr/local/bin/validate-app-role.sh --require`. Compose reports `service_healthy` only when that command exits 0. The API service uses `depends_on` with `condition: service_healthy`, so it does not start while the command fails. `pg_isready` does not authenticate and does not inspect roles. The validator is the same read-only check the provisioning script uses for `marketplace_app`. It exits 0 only when `marketplace_app` can log in, is not a superuser, cannot create databases or roles, is not a replication role, cannot bypass row-level security, does not own the application database, and has no explicit membership in another role. A membership is rejected even when the privileged role is reached only through an intermediate role. The validator does not revoke memberships, change passwords, rotate credentials, or delete data. It does not check `APP_DB_PASSWORD`. It does not check `marketplace_migrator`. API startup does not require the migration role.
 
 On a new volume, the initialization script creates a compatible role before the server is left running, so the healthcheck can pass and the API can start.
 
@@ -318,7 +480,7 @@ docker compose --env-file .env.compose exec -T db \
 
 The database container already has `APP_DB_PASSWORD`. If the role is absent, the script creates it and grants `CONNECT`. If the role already has the required attributes and no memberships, the script leaves the stored password unchanged and checks `APP_DB_PASSWORD` with a TCP login to a non-loopback address. Local sockets and `127.0.0.1` are `trust` in the image's `pg_hba.conf`, so they are not used as proof of the password. If that login fails, the script prints a fixed authentication message and does not forward client stderr. If the role conflicts, the script exits without changing the role, its password, its memberships, or database ownership. Neither failure asks for the volume to be removed. Existing rows stay in place. After a successful provision, the next healthcheck can pass. Start the API with `docker compose --env-file .env.compose up -d`, or leave an earlier `up` running so it proceeds when the service becomes healthy.
 
-The script rejects an empty credential and rejects `POSTGRES_USER=marketplace_app`. It does not echo the password or pass it as a process argument. To create a missing role, it writes the password to a mode `0600` temporary file and removes that file when the script exits, including when creation fails. Base64 is a transfer encoding so the value can contain characters that a raw text copy would mishandle. Base64 does not protect the secret. `psql` loads the file with client-side `\copy` and quotes the value with `format(%L)`. Creation errors that might quote the statement are discarded. `psql` runs with `-w` and `ON_ERROR_STOP=1`.
+The script rejects an empty credential and rejects `POSTGRES_USER=marketplace_app` or `POSTGRES_USER=marketplace_migrator`. It does not echo the password or pass it as a process argument. To create a missing role, it writes the password to a mode `0600` temporary file and removes that file when the script exits, including when creation fails. Base64 is a transfer encoding so the value can contain characters that a raw text copy would mishandle. Base64 does not protect the secret. `psql` loads the file with client-side `\copy` and quotes the value with `format(%L)`. Creation errors that might quote the statement are discarded. `psql` runs with `-w` and `ON_ERROR_STOP=1`.
 
 ### Changing the application password
 
@@ -345,6 +507,16 @@ docker compose --env-file .env.compose up -d --force-recreate
 ```
 
 Do not add `-v`. The volume and its rows stay in place.
+
+### Changing the migration password
+
+The migration password is a separate stored secret. Editing `.env.migration` or the password file does not change it. The provisioning script does not change it either. Reset it in the same interactive session, with a prompt:
+
+```
+\password marketplace_migrator
+```
+
+Then write that same literal value to `.secrets/marketplace_migration_db_password`. For a host process, point `.env.migration` at that file and leave the direct password unset, or put the password in the direct variable and leave the file variable unset. Do not set both. Recreate the database container with `compose.migration.yaml` and without `-v` when a later provisioning run must copy the new file. The copy is made when that container starts. The next `docker compose run` copies the file into the one-off Alembic container, so that command does not need the API container to be recreated. Do not add the migration password to `.env.compose` or to the API service. Shell tracing would print a password held in a variable; do not enable it.
 
 ### Engine, pool, and sessions
 
@@ -443,7 +615,7 @@ uv pip check
 uv run --locked python -m pytest -q
 ```
 
-The default pytest command does not need Docker or PostgreSQL. Integration tests are skipped unless `MARKETPLACE_RUN_DB_INTEGRATION=1`. Configuration behavior is covered in `tests/core/test_config.py` and `tests/core/test_database_config.py`. Engine and session construction are covered in `tests/core/test_database.py`. Lifespan and dependency behavior are covered in `tests/test_database_lifecycle.py`. Application construction is covered in `tests/test_app.py`. The versioned API contract is covered in `tests/api/test_info.py`.
+The default pytest command does not need Docker or PostgreSQL. Integration tests are skipped unless `MARKETPLACE_RUN_DB_INTEGRATION=1`. Configuration behavior is covered in `tests/core/test_config.py` and `tests/core/test_database_config.py`. Engine and session construction are covered in `tests/core/test_database.py`. Migration settings, password files, metadata naming, and the Alembic environment are covered in `tests/core/test_migration_config.py`, `tests/db/test_metadata.py`, and `tests/migrations/test_alembic.py`. Those checks do not need a running database. Lifespan and dependency behavior are covered in `tests/test_database_lifecycle.py`. Application construction is covered in `tests/test_app.py`. The versioned API contract is covered in `tests/api/test_info.py`.
 
 The opt-in PostgreSQL checks use disposable Compose projects and containers named with the prefix `marketplace-dbtest-`. They do not remove other projects, containers, or volumes. Build the local image first, from the repository root:
 
@@ -452,13 +624,13 @@ docker build -t marketplace-backend-platform:local .
 MARKETPLACE_RUN_DB_INTEGRATION=1 uv run --locked python -m pytest -q tests/integration
 ```
 
-Those checks connect over a Docker network, not through a published host port and not only through the database container's local socket. They cover authentication, role attributes, explicit commit and rollback, rollback when a session closes, pool reuse and checkout timeout, stale-connection recovery, a fresh initialization, provisioning an existing cluster without deleting its rows, a password mismatch, a direct or indirect privileged membership, an existing compatible role without memberships, a conflicting or compatible role already present on a volume, and password rotation followed by container recreation. Conflicting roles and existing rows are left in place.
+Those checks connect over a Docker network, not through a published host port and not only through the database container's local socket. They cover authentication, role attributes, explicit commit and rollback, rollback when a session closes, pool reuse and checkout timeout, stale-connection recovery, a fresh initialization, provisioning an existing cluster without deleting its rows, a password mismatch, a direct or indirect privileged membership, an existing compatible role without memberships, a conflicting or compatible role already present on a volume, and password rotation followed by container recreation. Migration checks cover both logins, schema ownership, effective privileges, upgrade and downgrade, and transactional rollback. They also compare temporary metadata with a disposable database under the ordinary search path and under a migration-role search path of `marketplace, public`, and they reject unsafe global and schema-scoped default privileges before the version table exists. A rejected provisioning run is compared with the catalog state from before the run. Conflicting roles and existing rows are left in place.
 
 ## Architectural boundaries
 
-The current code owns application construction, typed runtime settings, versioned route registration, one discovery endpoint, generated API documentation, and the synchronous database engine and session lifecycle.
+The current code owns application construction, typed runtime settings, versioned route registration, one discovery endpoint, generated API documentation, the synchronous database engine and session lifecycle, shared SQLAlchemy metadata, the Alembic environment, and provisioning of the migration login and `marketplace` schema. The baseline revision does not create business tables.
 
-Business tables, Alembic migrations, authentication, and marketplace behavior are outside this step.
+Business tables, authentication, and marketplace behavior are outside this step.
 
 ### Local database limitations
 

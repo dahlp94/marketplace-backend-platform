@@ -25,6 +25,8 @@ htmlcov/
 .env.*
 !.env.example
 !.env.compose.example
+!.env.migration.example
+.secrets/
 
 # Local datasets
 data/raw/

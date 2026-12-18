@@ -25,6 +25,7 @@ pytestmark = pytest.mark.skipif(
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "docker" / "postgres" / "init" / "01-create-app-role.sh"
+PASSWORD_LIB = REPO / "docker" / "postgres" / "migration-password-file.sh"
 VALIDATOR = REPO / "docker" / "postgres" / "validate-app-role.sh"
 PROBE = REPO / "tests" / "integration" / "probe_runtime.py"
 IMAGE = "marketplace-backend-platform:local"
@@ -270,6 +271,7 @@ def _start_postgres(
         )
     if init_path is not None or manual_script:
         args.extend(["-v", f"{VALIDATOR}:/usr/local/bin/validate-app-role.sh:ro"])
+        args.extend(["-v", f"{PASSWORD_LIB}:/usr/local/bin/migration-password-file.sh:ro"])
     if manual_script:
         args.extend(["-v", f"{SCRIPT}:/opt/provision-app-role.sh:ro"])
     args.append(POSTGRES_IMAGE)
@@ -530,6 +532,7 @@ def test_fresh_cluster_authentication_transactions_and_pool(api_image: str) -> N
     )
     assert "/docker-entrypoint-initdb.d/01-create-app-role.sh false" in mounts.stdout
     assert "/usr/local/bin/validate-app-role.sh false" in mounts.stdout
+    assert "/usr/local/bin/migration-password-file.sh false" in mounts.stdout
 
     logged_in = _network_sql(
         network,

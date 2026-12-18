@@ -1,0 +1,18 @@
+# One-off Alembic credentials for `docker compose run` only.
+# Do not include this file with `up`. The entrypoint refuses to start uvicorn,
+# and including this file with `up` would attach the migration secret to the API service.
+services:
+  api:
+    user: "0:0"
+    entrypoint: ["/bin/bash", "/usr/local/bin/migration-alembic-entrypoint.sh"]
+    environment:
+      MARKETPLACE_MIGRATION_DB_USER: marketplace_migrator
+      MARKETPLACE_MIGRATION_DB_PASSWORD_FILE: /run/marketplace/migration_db_password
+    volumes:
+      - ./docker/alembic/migration-entrypoint.sh:/usr/local/bin/migration-alembic-entrypoint.sh:ro
+    secrets:
+      - marketplace_migration_db_password
+
+secrets:
+  marketplace_migration_db_password:
+    file: ./.secrets/marketplace_migration_db_password

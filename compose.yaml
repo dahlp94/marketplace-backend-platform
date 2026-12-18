@@ -28,9 +28,13 @@ services:
       # PostgreSQL 18 stores the cluster in a versioned directory. Mount the parent and keep PGDATA.
       - postgres_data:/var/lib/postgresql
       - ./docker/postgres/init/01-create-app-role.sh:/docker-entrypoint-initdb.d/01-create-app-role.sh:ro
+      - ./docker/postgres/migration-password-file.sh:/usr/local/bin/migration-password-file.sh:ro
       - ./docker/postgres/validate-app-role.sh:/usr/local/bin/validate-app-role.sh:ro
+      - ./docker/postgres/validate-migration-role.sh:/usr/local/bin/validate-migration-role.sh:ro
+      - ./docker/postgres/validate-migration-boundary.sh:/usr/local/bin/validate-migration-boundary.sh:ro
     healthcheck:
-      # pg_isready does not inspect roles. The validator is read-only and does not authenticate.
+      # pg_isready does not inspect roles. The app validator is read-only and does not authenticate.
+      # The migration role is not part of this check. API startup does not require it.
       test:
         [
           "CMD-SHELL",

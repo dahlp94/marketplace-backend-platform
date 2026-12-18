@@ -1,0 +1,34 @@
+"""Shared SQLAlchemy metadata for marketplace tables."""
+
+from sqlalchemy import MetaData
+from sqlalchemy.orm import DeclarativeBase
+
+MARKETPLACE_SCHEMA = "marketplace"
+
+# column_0_N_name joins every constrained column with "_", in column order.
+# constraint_name has no default: CheckConstraint must be constructed with a name.
+NAMING_CONVENTION: dict[str, str] = {
+    "pk": "pk_%(table_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_N_name)s_%(referred_table_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+}
+
+
+class Base(DeclarativeBase):
+    """Declarative base for future marketplace ORM models."""
+
+    metadata = MetaData(
+        schema=MARKETPLACE_SCHEMA,
+        naming_convention=NAMING_CONVENTION,
+    )
+
+
+def register_models() -> None:
+    """Import ORM modules so their tables attach to Base.metadata.
+
+    No domain models exist yet. When one is added, import its module here.
+    Alembic calls this before reading metadata. This does not scan packages
+    or create tables.
+    """

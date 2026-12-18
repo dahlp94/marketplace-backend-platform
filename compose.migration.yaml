@@ -1,0 +1,21 @@
+# Mounts the migration password file into the database service only.
+# Use this file with `up` and `exec` so provisioning can create marketplace_migrator.
+# Do not put this file's settings on the API service.
+# `.env.migration` is not loaded here. Compose would interpolate `$` in that file.
+services:
+  db:
+    # Compose drops the image CMD when entrypoint is replaced. Name postgres
+    # explicitly so the official entrypoint still starts the server.
+    entrypoint: ["/bin/bash", "/usr/local/bin/migration-db-entrypoint.sh"]
+    command: ["postgres"]
+    environment:
+      MARKETPLACE_MIGRATION_DB_USER: marketplace_migrator
+      MARKETPLACE_MIGRATION_DB_PASSWORD_FILE: /run/marketplace/migration_db_password
+    volumes:
+      - ./docker/postgres/migration-db-entrypoint.sh:/usr/local/bin/migration-db-entrypoint.sh:ro
+    secrets:
+      - marketplace_migration_db_password
+
+secrets:
+  marketplace_migration_db_password:
+    file: ./.secrets/marketplace_migration_db_password

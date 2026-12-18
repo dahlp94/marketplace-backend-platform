@@ -6,11 +6,16 @@
 .venv
 venv
 
-# Dotenv files, including Compose interpolation, at the root and in nested directories.
+# Dotenv files, including Compose interpolation and migration credentials,
+# at the root and in nested directories. .env.* matches .env.migration.
 .env
 .env.*
 **/.env
 **/.env.*
+
+# Local secret files, including the migration password file.
+.secrets
+**/.secrets
 
 # Python caches and bytecode at the root and in nested directories.
 __pycache__
