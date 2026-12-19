@@ -1,6 +1,6 @@
 """Request-scoped database session dependency."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
@@ -15,7 +15,7 @@ DATABASE_NOT_READY_DETAIL = {
 }
 
 
-def get_db_session(request: Request) -> Iterator[Session]:
+def get_db_session(request: Request) -> Generator[Session, None, None]:
     """Yield a request-local session without automatically committing.
 
     The caller commits a successful write. Do not share the session across

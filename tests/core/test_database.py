@@ -4,7 +4,7 @@ import logging
 
 import psycopg
 import pytest
-from sqlalchemy.engine import Engine, URL
+from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 

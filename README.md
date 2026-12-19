@@ -29,12 +29,13 @@ Implemented now:
 - `GET /ready`, which probes the application database with `SELECT 1`
 - Generated OpenAPI schema, Swagger UI, and ReDoc in development and test
 - Configuration, lifecycle, and API checks
+- Ruff linting, mypy type checking, and GitHub Actions CI for the ordinary test suite
 - Multi-stage API image
 - Compose services for the API and PostgreSQL, with a named data volume and a separate `marketplace_app` login
 
 Planned for later steps:
 
-- The broader automated test suite, linting, type checking, and CI
+- The broader automated test suite
 - Authentication and authorization
 - Customers, sellers, catalog, carts, orders, payments, and inventory
 - Redis, Celery, RabbitMQ, and AWS
@@ -74,6 +75,8 @@ A request is handled as follows:
 
 - pytest 9.2.0
 - httpx 0.29.0, used by FastAPI's `TestClient`
+- Ruff 0.17.8, for linting `src` and `tests`
+- mypy 2.5.0, for static type checking of `src/marketplace`
 
 These support the current smoke checks. They are not the full test framework planned for a later step. Starlette 1.10, which FastAPI 0.168.1 installs, warns that `TestClient` should move from `httpx` to `httpx2`. The checks still pass on `httpx`. That replacement is left for the testing step so this change does not add a dependency.
 
@@ -82,7 +85,6 @@ These support the current smoke checks. They are not the full test framework pla
 - Redis
 - Celery
 - RabbitMQ
-- GitHub Actions
 - AWS
 - Terraform
 
@@ -653,6 +655,19 @@ In `production` those paths, including `/docs/oauth2-redirect`, respond with HTT
 FastAPI generates the document from the route declarations when documentation is enabled. There is no separate handwritten API specification.
 
 The application release version in that document comes from the installed project metadata (`0.1.0` in the current `pyproject.toml`). `api_version` in `GET /api/v1/info` stays `v1`. Those are different versions: one identifies this build, and the other identifies the HTTP contract.
+
+## Quality checks
+
+Ruff lints `src` and `tests`. mypy type-checks `src/marketplace`. The ordinary pytest suite does not need Docker, PostgreSQL, or application credentials.
+
+```bash
+uv sync --locked
+uv run --locked ruff check src tests
+uv run --locked mypy src/marketplace
+uv run --locked python -m pytest -q
+```
+
+GitHub Actions runs those commands on pushes to `main`, on pull requests targeting `main`, and on manual `workflow_dispatch`. The workflow leaves `MARKETPLACE_RUN_DB_INTEGRATION` unset, so PostgreSQL integration tests stay skipped. Those integration tests remain opt-in and are not part of ordinary CI.
 
 ## Tests
 

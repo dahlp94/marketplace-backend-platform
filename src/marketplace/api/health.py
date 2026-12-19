@@ -1,6 +1,6 @@
 """Root liveness and readiness routes."""
 
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -69,7 +69,7 @@ def _session_for_probe(sessions: Iterator[Session]) -> Session | None:
         return None
 
 
-def _close_session(sessions: Iterator[Session]) -> None:
+def _close_session(sessions: Generator[Session, None, None]) -> None:
     """Release the session opened for the readiness probe."""
     try:
         sessions.close()

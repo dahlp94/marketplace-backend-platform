@@ -18,9 +18,9 @@ from marketplace.core.migration_config import (
     MigrationSettings,
     build_migration_url,
     build_offline_database_url,
-    create_engine as sqlalchemy_create_engine,
     create_migration_engine,
 )
+from marketplace.core.migration_config import create_engine as sqlalchemy_create_engine
 
 _PASSWORD = "migration-secret-value"
 _SPECIAL_PASSWORD = " p@ss:/?#[]% word "
@@ -1276,7 +1276,6 @@ def test_migration_dotenv_is_parsed_once_without_expansion(
     tmp_path: Path,
 ) -> None:
     from dotenv import dotenv_values
-
     from pydantic_settings.sources.providers import dotenv as dotenv_provider
 
     import marketplace.core.migration_config as migration_config

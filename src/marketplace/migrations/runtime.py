@@ -1,10 +1,11 @@
 """Alembic context options and the online migration connection."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, MutableMapping
 from contextlib import AbstractContextManager
-from typing import Protocol
+from typing import Literal, Protocol, TypedDict
 
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import URL, Connection
+from sqlalchemy.sql.schema import MetaData, SchemaItem
 
 from marketplace.core.migration_config import (
     MigrationSettings,
@@ -14,9 +15,58 @@ from marketplace.db.base import MARKETPLACE_SCHEMA, Base, register_models
 
 VERSION_TABLE = "alembic_version"
 
+_ReflectionType = Literal[
+    "schema",
+    "table",
+    "column",
+    "index",
+    "unique_constraint",
+    "foreign_key_constraint",
+    "check_constraint",
+]
+_ParentName = Literal["schema_name", "table_name", "schema_qualified_table_name"]
+
+
+class _MigrationContextOptions(TypedDict):
+    target_metadata: MetaData
+    version_table: str
+    version_table_schema: str
+    include_schemas: bool
+    include_name: Callable[
+        [str | None, _ReflectionType, MutableMapping[_ParentName, str | None]],
+        bool,
+    ]
+    include_object: Callable[
+        [SchemaItem, str | None, _ReflectionType, bool, SchemaItem | None],
+        bool,
+    ]
+    transactional_ddl: bool
+
 
 class _MigrationContext(Protocol):
-    def configure(self, **kwargs: object) -> None:
+    def configure(
+        self,
+        *,
+        connection: Connection | None = None,
+        url: str | URL | None = None,
+        dialect_opts: dict[str, str] | None = None,
+        literal_binds: bool = False,
+        target_metadata: MetaData | None = None,
+        version_table: str = "alembic_version",
+        version_table_schema: str | None = None,
+        include_schemas: bool = False,
+        include_name: Callable[
+            [str | None, _ReflectionType, MutableMapping[_ParentName, str | None]],
+            bool,
+        ]
+        | None = None,
+        include_object: Callable[
+            [SchemaItem, str | None, _ReflectionType, bool, SchemaItem | None],
+            bool,
+        ]
+        | None = None,
+        transactional_ddl: bool | None = None,
+    ) -> None:
         """Configure the Alembic migration context."""
 
     def begin_transaction(self) -> AbstractContextManager[object]:
@@ -28,8 +78,8 @@ class _MigrationContext(Protocol):
 
 def include_name(
     name: str | None,
-    type_: str,
-    parent_names: Mapping[str, str | None],
+    type_: _ReflectionType,
+    parent_names: MutableMapping[_ParentName, str | None],
 ) -> bool:
     """Keep autogenerate reflection inside the marketplace schema.
 
@@ -67,7 +117,7 @@ def include_object(
     return _object_schema(obj) == MARKETPLACE_SCHEMA
 
 
-def migration_context_options() -> dict[str, object]:
+def migration_context_options() -> _MigrationContextOptions:
     """Return Alembic context options shared by online and offline runs."""
     register_models()
     return {

@@ -14,13 +14,14 @@ environment, and `.env.migration`.
 """
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Any
 
 from dotenv import dotenv_values
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic_core import InitErrorDetails
 from pydantic_settings import (
     BaseSettings,
     DotEnvSettingsSource,
@@ -63,7 +64,8 @@ class _DefaultEnvFile:
 
 _MISSING = _Missing()
 _DEFAULT_ENV_FILE = _DefaultEnvFile()
-_requested_env_file: ContextVar[object] = ContextVar(
+_MigrationEnvFile = Path | str | Sequence[Path | str] | None
+_requested_env_file: ContextVar[_MigrationEnvFile | _DefaultEnvFile] = ContextVar(
     "marketplace_migration_env_file",
     default=_DEFAULT_ENV_FILE,
 )
@@ -119,15 +121,15 @@ def _coerce_password(value: object) -> SecretStr:
 
 def _password_input_error(message: str) -> ValidationError:
     """Build a password error that has no submitted value."""
+    detail: InitErrorDetails = {
+        "type": "value_error",
+        "loc": (_PASSWORD_FIELD,),
+        "input": None,
+        "ctx": {"error": message},
+    }
     return ValidationError.from_exception_data(
         "MigrationSettings",
-        [
-            {
-                "type": "value_error",
-                "loc": (_PASSWORD_FIELD,),
-                "ctx": {"error": message},
-            }
-        ],
+        [detail],
         hide_input=True,
     )
 
@@ -278,12 +280,15 @@ def _validation_error_without_sensitive_input(exc: ValidationError) -> Validatio
     ``json()`` still include each submitted input. Password inputs and any
     non-scalar input, including a missing-field mapping, are omitted.
     """
-    line_errors: list[Any] = []
+    line_errors: list[InitErrorDetails] = []
     for detail in exc.errors():
         loc = tuple(detail.get("loc", ()))
-        item: dict[str, Any] = {"type": detail["type"], "loc": loc}
-        if "input" in detail and _reportable_input(loc, detail["input"]):
-            item["input"] = detail["input"]
+        reportable = "input" in detail and _reportable_input(loc, detail["input"])
+        item: InitErrorDetails = {
+            "type": detail["type"],
+            "loc": loc,
+            "input": detail["input"] if reportable else None,
+        }
         ctx = detail.get("ctx")
         if isinstance(ctx, Mapping):
             safe_ctx = _reportable_context(ctx)
@@ -325,10 +330,10 @@ class _LiteralMigrationDotEnvSource(DotEnvSettingsSource):
         return loaded
 
 
-def _migration_dotenv_file() -> object:
+def _migration_dotenv_file() -> _MigrationEnvFile:
     """Return the migration dotenv path requested by this constructor call."""
     requested = _requested_env_file.get()
-    if requested is _DEFAULT_ENV_FILE:
+    if isinstance(requested, _DefaultEnvFile):
         return MIGRATION_ENV_FILE
     return requested
 

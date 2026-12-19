@@ -27,9 +27,31 @@ module-name = "marketplace"
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "mypy>=2.5.0",
     "pytest>=9.2.0",
+    "ruff>=0.17.8",
 ]
 
 [tool.alembic]
 # Installed package resource. Database URLs are built in code, not stored here.
 script_location = "marketplace:migrations"
+
+[tool.ruff]
+target-version = "py313"
+src = [".", "src"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Historical Alembic revision generated from script.py.mako; do not rewrite it.
+"src/marketplace/migrations/versions/f79ba87e0579_establish_marketplace_migration_history.py" = [
+    "F401",
+    "I001",
+]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["src/marketplace"]
+check_untyped_defs = true
+warn_unused_ignores = true

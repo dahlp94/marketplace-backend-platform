@@ -1,11 +1,25 @@
 """Shared metadata, schema, and constraint naming."""
 
 import pytest
-from sqlalchemy import CheckConstraint, Column, ForeignKeyConstraint, Index, Integer, MetaData, Table, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    MetaData,
+    Table,
+    UniqueConstraint,
+)
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import DeclarativeBase
 
-from marketplace.db.base import MARKETPLACE_SCHEMA, NAMING_CONVENTION, Base, register_models
+from marketplace.db.base import (
+    MARKETPLACE_SCHEMA,
+    NAMING_CONVENTION,
+    Base,
+    register_models,
+)
 
 
 def _probe_metadata() -> MetaData:
