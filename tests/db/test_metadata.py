@@ -37,7 +37,8 @@ def test_base_uses_one_marketplace_metadata_collection() -> None:
     assert Base.metadata is Base.registry.metadata
     assert Base.metadata.schema == MARKETPLACE_SCHEMA
     assert Base.metadata.naming_convention == NAMING_CONVENTION
-    assert Base.metadata.tables == {}
+    assert "marketplace.customers" in Base.metadata.tables
+    assert list(Base.metadata.tables).count("marketplace.customers") == 1
 
 
 def test_primary_key_name_uses_the_table() -> None:
@@ -89,7 +90,8 @@ def test_multi_column_names_are_deterministic() -> None:
     assert foreign_key.name == "fk_order_lines_order_id_sku_id_orders"
     assert unique.name == "uq_order_lines_sku_id_warehouse_id"
     assert index.name == "ix_order_lines_order_id_sku_id"
-    assert Base.metadata.tables == {}
+    assert "orders" not in Base.metadata.tables
+    assert "marketplace.order_lines" not in Base.metadata.tables
 
 
 def test_check_constraint_requires_and_uses_an_explicit_name() -> None:
@@ -115,4 +117,5 @@ def test_check_constraint_requires_and_uses_an_explicit_name() -> None:
             CheckConstraint("price > 0"),
         )
 
-    assert Base.metadata.tables == {}
+    assert "marketplace.products" not in Base.metadata.tables
+    assert "products" not in Base.metadata.tables

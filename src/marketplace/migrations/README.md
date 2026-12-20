@@ -9,14 +9,16 @@ and no database URL in tracked configuration.
 version-table options, and the online connection. `script.py.mako` is the
 revision template. `versions/` holds revision scripts.
 
-The current revision is an empty baseline. It does not create the schema,
-roles, or tables. The bootstrap administrator creates the `marketplace`
-schema, owned by `marketplace_migrator`, before an online upgrade. Alembic
-then creates `marketplace.alembic_version`, also owned by that role.
+The baseline revision is empty. It does not create the schema, roles, or
+tables. The bootstrap administrator creates the `marketplace` schema,
+owned by `marketplace_migrator`, before an online upgrade. Alembic then
+creates `marketplace.alembic_version`, also owned by that role. The next
+revision creates `marketplace.customers`, owned by the migration login,
+and grants `marketplace_app` `SELECT` and `INSERT` on that table.
 
 Import domain model modules from `register_models()` in
-`marketplace.db.base` when those models exist. Autogenerate output is a
-draft and needs review before it is committed.
+`marketplace.db.base`. Autogenerate output is a draft and needs review
+before it is committed.
 
 Online commands need a reachable database and the migration login. The
 migration engine sets that session's `search_path` to `public` before

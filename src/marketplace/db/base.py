@@ -28,7 +28,9 @@ class Base(DeclarativeBase):
 def register_models() -> None:
     """Import ORM modules so their tables attach to Base.metadata.
 
-    No domain models exist yet. When one is added, import its module here.
     Alembic calls this before reading metadata. This does not scan packages
     or create tables.
     """
+    from marketplace.customers import models as customer_models
+
+    customer_models.Customer

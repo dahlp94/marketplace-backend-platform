@@ -24,6 +24,7 @@ from marketplace.migrations.runtime import (
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BASELINE_REVISION = "f79ba87e0579"
+_CUSTOMERS_REVISION = "b7e4c19a2d80"
 _OFFLINE_SENTINEL = "offline-migration-sentinel"
 _APP_SENTINEL = "offline-application-sentinel"
 
@@ -55,21 +56,23 @@ def test_installed_package_contains_the_migration_environment() -> None:
     assert package.joinpath("versions").joinpath(
         f"{_BASELINE_REVISION}_establish_marketplace_migration_history.py"
     ).is_file()
+    assert package.joinpath("versions").joinpath(
+        f"{_CUSTOMERS_REVISION}_create_customers_table.py"
+    ).is_file()
 
 
-def test_history_has_one_empty_baseline_head() -> None:
+def test_history_keeps_the_empty_baseline_under_the_customers_head() -> None:
     script = _script()
-    revisions = list(script.walk_revisions())
+    revisions = {revision.revision: revision for revision in script.walk_revisions()}
 
-    assert script.get_heads() == [_BASELINE_REVISION]
-    assert len(revisions) == 1
-    revision = revisions[0]
-    assert revision.revision == _BASELINE_REVISION
-    assert revision.down_revision is None
+    assert script.get_heads() == [_CUSTOMERS_REVISION]
+    assert set(revisions) == {_BASELINE_REVISION, _CUSTOMERS_REVISION}
 
-    upgrade_source = inspect.getsource(revision.module.upgrade)
-    downgrade_source = inspect.getsource(revision.module.downgrade)
-    file_text = Path(revision.path).read_text(encoding="utf-8")
+    baseline = revisions[_BASELINE_REVISION]
+    assert baseline.down_revision is None
+    upgrade_source = inspect.getsource(baseline.module.upgrade)
+    downgrade_source = inspect.getsource(baseline.module.downgrade)
+    file_text = Path(baseline.path).read_text(encoding="utf-8")
 
     assert upgrade_source.strip().endswith("pass")
     assert downgrade_source.strip().endswith("pass")
@@ -78,6 +81,18 @@ def test_history_has_one_empty_baseline_head() -> None:
     assert "create_table" not in file_text
     assert "CreateSchema" not in file_text
     assert "create_role" not in file_text.lower()
+
+    customers = revisions[_CUSTOMERS_REVISION]
+    assert customers.down_revision == _BASELINE_REVISION
+    customers_source = Path(customers.path).read_text(encoding="utf-8")
+    assert "marketplace.customers" in customers_source
+    assert "GRANT SELECT, INSERT ON TABLE marketplace.customers TO marketplace_app" in (
+        customers_source
+    )
+    assert "GRANT UPDATE" not in customers_source
+    assert "GRANT DELETE" not in customers_source
+    assert "Base.metadata" not in customers_source
+    assert "create_all" not in customers_source
 
 
 def test_context_options_target_the_marketplace_version_table() -> None:
@@ -91,7 +106,7 @@ def test_context_options_target_the_marketplace_version_table() -> None:
     assert options["include_object"] is include_object
     assert options["transactional_ddl"] is True
     assert "transaction_per_migration" not in options
-    assert Base.metadata.tables == {}
+    assert "marketplace.customers" in Base.metadata.tables
 
 
 @pytest.mark.parametrize(
@@ -253,10 +268,20 @@ def test_offline_sql_does_not_connect_or_require_credentials(
     sql = output.getvalue() + captured.out + captured.err
 
     assert "CREATE TABLE marketplace.alembic_version" in sql
+    assert "CREATE TABLE marketplace.customers" in sql
+    for suffix in (
+        "first_name_not_blank",
+        "last_name_not_blank",
+        "email_not_blank",
+        "email_canonical",
+    ):
+        assert f"CONSTRAINT ck_customers_{suffix} CHECK" in sql
+    assert "GRANT SELECT, INSERT ON TABLE marketplace.customers TO marketplace_app" in sql
     assert _BASELINE_REVISION in sql
+    assert _CUSTOMERS_REVISION in sql
     assert "BEGIN;" in sql or sql.lstrip().startswith("BEGIN")
     assert "COMMIT;" in sql
     assert _OFFLINE_SENTINEL not in sql
     assert _APP_SENTINEL not in sql
     assert "marketplace_migrator" not in sql
-    assert sql.lower().count("create table") == 1
+    assert sql.lower().count("create table") == 2

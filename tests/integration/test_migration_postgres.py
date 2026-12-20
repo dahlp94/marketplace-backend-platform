@@ -44,13 +44,14 @@ VERSIONS = REPO / "src" / "marketplace" / "migrations" / "versions"
 IMAGE = "marketplace-backend-platform:local"
 POSTGRES_IMAGE = "postgres:18.7-trixie"
 BASELINE = "f79ba87e0579"
+HEAD = "b7e4c19a2d80"
 MIGRATION_PASSWORD = "m!grate$/word'"
 _OWNED: list[tuple[str, str]] = []
 
 _FAILING_REVISION = '''"""intentional failure outside production history
 
 Revision ID: c0ffee00dead
-Revises: f79ba87e0579
+Revises: b7e4c19a2d80
 Create Date: 2026-12-17 00:00:00.000000
 
 """
@@ -58,7 +59,7 @@ from alembic import op
 
 
 revision = "c0ffee00dead"
-down_revision = "f79ba87e0579"
+down_revision = "b7e4c19a2d80"
 branch_labels = None
 depends_on = None
 
@@ -522,9 +523,11 @@ def _write_script_copy(directory: Path, *, failing: bool) -> Path:
     versions.mkdir(parents=True)
     for name in ("env.py", "script.py.mako", "__init__.py"):
         (target / name).write_text((source / name).read_text(encoding="utf-8"), encoding="utf-8")
-    baseline = VERSIONS / "f79ba87e0579_establish_marketplace_migration_history.py"
-    (versions / baseline.name).write_text(baseline.read_text(encoding="utf-8"), encoding="utf-8")
-    (versions / "__init__.py").write_text("", encoding="utf-8")
+    for revision in VERSIONS.glob("*.py"):
+        (versions / revision.name).write_text(
+            revision.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
     if failing:
         (versions / "c0ffee00dead_intentional_failure.py").write_text(
             _FAILING_REVISION,
@@ -553,7 +556,8 @@ def test_image_discovers_migrations_without_a_database(api_image: str) -> None:
                 "import importlib.resources as resources\n"
                 "root = resources.files('marketplace.migrations')\n"
                 "names = ['env.py', 'script.py.mako', 'runtime.py',"
-                " 'versions/f79ba87e0579_establish_marketplace_migration_history.py']\n"
+                " 'versions/f79ba87e0579_establish_marketplace_migration_history.py',"
+                " 'versions/b7e4c19a2d80_create_customers_table.py']\n"
                 "missing = [name for name in names if not root.joinpath(name).is_file()]\n"
                 "print('ok' if not missing else ','.join(missing))\n"
             ),
@@ -561,17 +565,23 @@ def test_image_discovers_migrations_without_a_database(api_image: str) -> None:
         secrets_to_hide=[],
     )
     assert resources.stdout.strip() == "ok"
-    for command in (["heads"], ["history"], ["upgrade", "head", "--sql"]):
-        result = _run(
-            ["docker", "run", "--rm", api_image, "alembic", *command],
-            secrets_to_hide=[],
-        )
-        assert BASELINE in result.stdout
+    heads = _run(
+        ["docker", "run", "--rm", api_image, "alembic", "heads"],
+        secrets_to_hide=[],
+    )
+    history = _run(
+        ["docker", "run", "--rm", api_image, "alembic", "history"],
+        secrets_to_hide=[],
+    )
     sql = _run(
         ["docker", "run", "--rm", api_image, "alembic", "upgrade", "head", "--sql"],
         secrets_to_hide=[],
     )
+    assert HEAD in heads.stdout
+    assert BASELINE in history.stdout and HEAD in history.stdout
+    assert HEAD in sql.stdout
     assert "marketplace.alembic_version" in sql.stdout
+    assert "marketplace.customers" in sql.stdout
     owner = _run(
         [
             *"docker run --rm --entrypoint python".split(),
@@ -908,9 +918,16 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
         assert offline.returncode == 0, _redact(offline.stderr, hidden)
         assert "marketplace.alembic_version" in offline.stdout
         assert migration_password not in offline.stdout
-        for command in (["heads"], ["history"]):
-            result = _alembic(command, config=config, env=env, secrets_to_hide=hidden, cwd=work)
-            assert BASELINE in _require_ok(result, hidden)
+        heads_before = _require_ok(
+            _alembic(["heads"], config=config, env=env, secrets_to_hide=hidden, cwd=work),
+            hidden,
+        )
+        history_before = _require_ok(
+            _alembic(["history"], config=config, env=env, secrets_to_hide=hidden, cwd=work),
+            hidden,
+        )
+        assert HEAD in heads_before
+        assert BASELINE in history_before and HEAD in history_before
         upgraded = _alembic(
             ["upgrade", "head"],
             config=config,
@@ -927,7 +944,7 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
             _alembic(["heads"], config=config, env=env, secrets_to_hide=hidden, cwd=work),
             hidden,
         )
-        assert BASELINE in current and BASELINE in heads
+        assert HEAD in current and HEAD in heads
         checked = _require_ok(
             _alembic(["check"], config=config, env=env, secrets_to_hide=hidden, cwd=work),
             hidden,
@@ -952,7 +969,7 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
             WHERE namespace.nspname = 'marketplace';
             """,
             hidden,
-        ) == f"marketplace_migrator {BASELINE}"
+        ) == f"marketplace_migrator {HEAD}"
         _assert_rejected(
             network,
             "marketplace_app",
@@ -972,7 +989,8 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
             _alembic(["current"], config=config, env=env, secrets_to_hide=hidden, cwd=work),
             hidden,
         )
-        assert BASELINE not in at_base
+        assert BASELINE in at_base
+        assert HEAD not in at_base
         to_base = _alembic(
             ["downgrade", "base"],
             config=config,
@@ -1004,7 +1022,7 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
             _container_alembic(network, api_image, ["current"], migration_password, hidden),
             hidden,
         )
-        assert BASELINE in current_after
+        assert HEAD in current_after
         assert _local_sql(container, "SELECT note FROM public.kept;", hidden) == "committed"
         failing_config = _write_script_copy(work / "failure", failing=True)
         failed = _alembic(
@@ -1025,7 +1043,7 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
             container,
             "SELECT version_num FROM marketplace.alembic_version;",
             hidden,
-        ) == BASELINE
+        ) == HEAD
         assert _local_sql(container, "SELECT note FROM public.kept;", hidden) == "committed"
         restored = _alembic(
             ["upgrade", "head"],
@@ -1044,11 +1062,11 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
             cwd=work,
         )
         assert generated.returncode == 0, _redact(generated.stderr, hidden)
+        existing_revisions = {path.name for path in VERSIONS.glob("*.py")}
         drafts = [
             path
             for path in (work / "autogenerate" / "migrations" / "versions").glob("*.py")
-            if path.name != "f79ba87e0579_establish_marketplace_migration_history.py"
-            and path.name != "__init__.py"
+            if path.name not in existing_revisions
         ]
         assert len(drafts) == 1
         draft = drafts[0].read_text(encoding="utf-8")
@@ -1281,7 +1299,7 @@ def test_compose_keeps_migration_credentials_out_of_the_api(api_image: str) -> N
             *run_files,
         )
         assert current.returncode == 0 and heads.returncode == 0
-        assert BASELINE in current.stdout and BASELINE in heads.stdout
+        assert HEAD in current.stdout and HEAD in heads.stdout
         assert migration_password not in current.stdout and migration_password not in heads.stdout
         repeated = compose(
             ["run", "--rm", "-T", "api", "alembic", "upgrade", "head"],
@@ -1313,7 +1331,7 @@ def test_compose_keeps_migration_credentials_out_of_the_api(api_image: str) -> N
             f"{host_current.stdout}\n{host_current.stderr}",
             hidden,
         )
-        assert BASELINE in host_current.stdout
+        assert HEAD in host_current.stdout
         assert migration_password not in host_current.stdout
         assert migration_password not in host_current.stderr
         identity = compose(
@@ -1613,7 +1631,10 @@ def test_schema_reflection_detects_marketplace_drift_for_both_search_paths() -> 
             )
 
             empty = MetaData(schema=MARKETPLACE_SCHEMA)
-            assert _autogenerate_ops(engine, empty) == ["drop:marketplace.drift"]
+            assert set(_autogenerate_ops(engine, empty)) == {
+                "drop:marketplace.drift",
+                "drop:marketplace.customers",
+            }
             _local_sql(
                 container,
                 """
@@ -1626,20 +1647,29 @@ def test_schema_reflection_detects_marketplace_drift_for_both_search_paths() -> 
                 hidden,
             )
             matching = _probe_metadata("orders")
-            assert _autogenerate_ops(engine, matching) == ["drop:marketplace.drift"]
+            assert set(_autogenerate_ops(engine, matching)) == {
+                "drop:marketplace.drift",
+                "drop:marketplace.customers",
+            }
             _local_sql(container, "DROP TABLE marketplace.drift;", hidden)
-            assert _autogenerate_ops(engine, matching) == []
+            assert _autogenerate_ops(engine, matching) == ["drop:marketplace.customers"]
             missing = _probe_metadata("orders", "shipments")
-            assert _autogenerate_ops(engine, missing) == ["create:marketplace.shipments"]
+            assert set(_autogenerate_ops(engine, missing)) == {
+                "drop:marketplace.customers",
+                "create:marketplace.shipments",
+            }
             changed = _probe_metadata("orders", note_type=Integer)
             changed_ops = _autogenerate_ops(engine, changed)
-            assert changed_ops == ["modify:marketplace.orders:AlterColumnOp:note"]
+            assert set(changed_ops) == {
+                "drop:marketplace.customers",
+                "modify:marketplace.orders:AlterColumnOp:note",
+            }
             assert all("alembic_version" not in op for op in changed_ops)
             assert _local_sql(
                 container,
                 "SELECT version_num FROM marketplace.alembic_version;",
                 hidden,
-            ) == BASELINE
+            ) == HEAD
         finally:
             engine.dispose()
 
