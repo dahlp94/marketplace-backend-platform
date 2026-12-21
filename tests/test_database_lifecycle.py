@@ -59,7 +59,11 @@ def test_db_session_dependency_uses_function_scope() -> None:
 def test_info_route_does_not_depend_on_a_session() -> None:
     from marketplace.api.router import api_router
 
-    route = next(candidate for candidate in api_router.routes if candidate.path == "/info")
+    route = next(
+        candidate
+        for candidate in api_router.routes
+        if getattr(candidate, "path", None) == "/info"
+    )
 
     assert route.dependant.dependencies == []
     assert "session" not in route.endpoint.__annotations__

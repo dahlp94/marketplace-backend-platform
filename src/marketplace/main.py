@@ -81,6 +81,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "name": "Health",
                 "description": "Process liveness and database readiness.",
             },
+            {
+                "name": "Customers",
+                "description": "Create and retrieve marketplace customers.",
+            },
         ],
     )
     application.include_router(health_router)

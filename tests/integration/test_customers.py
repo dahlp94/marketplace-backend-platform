@@ -14,6 +14,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from test_migration_postgres import (
@@ -37,7 +38,12 @@ from test_migration_postgres import (
 from marketplace.core.config import Settings
 from marketplace.core.database import create_database_engine, create_session_factory
 from marketplace.customers.models import Customer
+from marketplace.customers.router import (
+    CUSTOMER_NOT_FOUND_DETAIL,
+    DUPLICATE_EMAIL_DETAIL,
+)
 from marketplace.db.base import register_models
+from marketplace.main import create_app
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("MARKETPLACE_RUN_DB_INTEGRATION") != "1",
@@ -371,3 +377,101 @@ def test_customer_persistence_constraints_privileges_and_migrations(api_image: s
         )
         assert "No new upgrade operations detected." in checked_again
         _assert_boundary(container, hidden, "ok")
+
+
+def test_customer_http_creation_retrieval_and_duplicate_email(api_image: str) -> None:
+    del api_image
+    admin_password = "admin-customer-http"
+    app_password = "app-customer-http"
+    migration_password = "customer-http-migration"
+    hidden = [admin_password, app_password, migration_password]
+    network = _network()
+    container = _start_postgres(
+        network=network,
+        admin_password=admin_password,
+        app_password=app_password,
+        migration_password=migration_password,
+        init=True,
+        publish=True,
+        secrets_to_hide=hidden,
+    )
+    _wait_ready(container, hidden)
+    port = _published_port(container, hidden)
+    with tempfile.TemporaryDirectory() as raw_directory:
+        work = Path(raw_directory)
+        env = _alembic_env("127.0.0.1", port, migration_password)
+        upgraded = _alembic(
+            ["upgrade", "head"],
+            config=REPO / "pyproject.toml",
+            env=env,
+            secrets_to_hide=hidden,
+            cwd=work,
+        )
+        assert upgraded.returncode == 0, upgraded.stderr
+
+        application = create_app(_app_settings(port, app_password))
+        with TestClient(application) as client:
+            created = client.post(
+                "/api/v1/customers",
+                json={
+                    "first_name": "José",
+                    "last_name": "García",
+                    "email": "  Jose.Garcia@Example.COM\t",
+                },
+            )
+            assert created.status_code == 201
+            body = created.json()
+            customer_id = uuid.UUID(body["id"])
+            created_at = datetime.fromisoformat(body["created_at"])
+            assert created_at.tzinfo is not None
+            assert body["first_name"] == "José"
+            assert body["last_name"] == "García"
+            assert body["email"] == "jose.garcia@example.com"
+
+            fetched = client.get(f"/api/v1/customers/{customer_id}")
+            assert fetched.status_code == 200
+            assert fetched.json() == body
+
+            duplicate = client.post(
+                "/api/v1/customers",
+                json={
+                    "first_name": "Joseph",
+                    "last_name": "Garcia",
+                    "email": "  JOSE.GARCIA@EXAMPLE.COM  ",
+                },
+            )
+            assert duplicate.status_code == 409
+            assert duplicate.json() == {"detail": DUPLICATE_EMAIL_DETAIL}
+
+            subsequent = client.post(
+                "/api/v1/customers",
+                json={
+                    "first_name": "Ada",
+                    "last_name": "Lovelace",
+                    "email": "ada.lovelace@example.com",
+                },
+            )
+            assert subsequent.status_code == 201
+            assert subsequent.json()["email"] == "ada.lovelace@example.com"
+
+            missing = client.get(f"/api/v1/customers/{uuid.uuid4()}")
+            assert missing.status_code == 404
+            assert missing.json() == {"detail": CUSTOMER_NOT_FOUND_DETAIL}
+
+        engine = create_database_engine(_app_settings(port, app_password))
+        factory = create_session_factory(engine)
+        try:
+            with factory() as session:
+                stored = session.get(Customer, customer_id)
+                assert stored is not None
+                assert stored.email == "jose.garcia@example.com"
+                assert stored.first_name == "José"
+                emails = set(session.scalars(select(Customer.email)))
+                assert emails == {
+                    "jose.garcia@example.com",
+                    "ada.lovelace@example.com",
+                }
+                current_user = session.execute(text("SELECT current_user")).scalar_one()
+                assert current_user == "marketplace_app"
+        finally:
+            engine.dispose()

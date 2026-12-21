@@ -366,4 +366,4 @@ def test_openapi_documents_health_and_readiness() -> None:
     assert set(schemas["ReadinessResponse"]["required"]) == {"status"}
     assert set(schemas["UnavailableResponse"]["required"]) == {"status"}
     tag_names = [tag["name"] for tag in document["tags"]]
-    assert tag_names == ["Metadata", "Health"]
+    assert tag_names == ["Metadata", "Health", "Customers"]
