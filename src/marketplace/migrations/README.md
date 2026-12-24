@@ -14,10 +14,13 @@ tables. The bootstrap administrator creates the `marketplace` schema,
 owned by `marketplace_migrator`, before an online upgrade. Alembic then
 creates `marketplace.alembic_version`, also owned by that role. The next
 revision creates `marketplace.customers`, owned by the migration login,
-and grants `marketplace_app` `SELECT` and `INSERT` on that table.
+and grants `marketplace_app` `SELECT` and `INSERT` on that table. The
+following revision creates `marketplace.sellers`, owned by the migration
+login, and grants `marketplace_app` `SELECT` and `INSERT` on that table.
 
 Import domain model modules from `register_models()` in
-`marketplace.db.base`. Autogenerate output is a draft and needs review
+`marketplace.db.base`. That function currently imports the customer and
+seller models. Autogenerate output is a draft and needs review
 before it is committed.
 
 Online commands need a reachable database and the migration login. The

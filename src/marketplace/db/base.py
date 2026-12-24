@@ -32,5 +32,7 @@ def register_models() -> None:
     or create tables.
     """
     from marketplace.customers import models as customer_models
+    from marketplace.sellers import models as seller_models
 
     customer_models.Customer
+    seller_models.Seller

@@ -6,30 +6,30 @@ from datetime import datetime
 from sqlalchemy import CheckConstraint, DateTime, String, UniqueConstraint, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
+from marketplace.common.email import (
+    ASCII_WHITESPACE,
+    ASCII_WHITESPACE_SQL,
+    EMAIL_MAX_LENGTH,
+    canonical_email_sql,
+    normalize_email,
+)
 from marketplace.db.base import Base
 
-# Space, tab, line feed, vertical tab, form feed, and carriage return.
-ASCII_WHITESPACE = " \t\n\r\v\f"
-ASCII_WHITESPACE_SQL = "' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13)"
-EMAIL_MAX_LENGTH = 254
 NAME_MAX_LENGTH = 100
 
-
-def normalize_email(value: str) -> str:
-    """Trim ASCII whitespace and lowercase an ASCII email address."""
-    return value.strip(ASCII_WHITESPACE).lower()
+# Re-exported so existing customer imports keep working.
+__all__ = [
+    "ASCII_WHITESPACE",
+    "ASCII_WHITESPACE_SQL",
+    "EMAIL_MAX_LENGTH",
+    "NAME_MAX_LENGTH",
+    "Customer",
+    "normalize_email",
+]
 
 
 def _blank_name_sql(column: str) -> str:
     return f"btrim({column}, {ASCII_WHITESPACE_SQL}) <> ''"
-
-
-def _canonical_email_sql() -> str:
-    return (
-        f"email = btrim(email, {ASCII_WHITESPACE_SQL}) "
-        'AND email = lower(email COLLATE "C") '
-        "AND octet_length(email) = char_length(email)"
-    )
 
 
 class Customer(Base):
@@ -44,7 +44,7 @@ class Customer(Base):
             f"btrim(email, {ASCII_WHITESPACE_SQL}) <> ''",
             name="email_not_blank",
         ),
-        CheckConstraint(_canonical_email_sql(), name="email_canonical"),
+        CheckConstraint(canonical_email_sql(), name="email_canonical"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

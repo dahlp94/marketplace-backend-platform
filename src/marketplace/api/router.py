@@ -4,9 +4,11 @@ from fastapi import APIRouter, status
 from pydantic import BaseModel, Field
 
 from marketplace.customers.router import router as customers_router
+from marketplace.sellers.router import router as sellers_router
 
 api_router = APIRouter()
 api_router.include_router(customers_router)
+api_router.include_router(sellers_router)
 
 
 class ApiInfoResponse(BaseModel):

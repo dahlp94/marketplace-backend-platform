@@ -400,7 +400,7 @@ def test_openapi_documents_customer_routes() -> None:
         "date-time"
     )
     tag_names = [tag["name"] for tag in document["tags"]]
-    assert tag_names == ["Metadata", "Health", "Customers"]
+    assert tag_names == ["Metadata", "Health", "Customers", "Sellers"]
     assert "/api/v1/info" in document["paths"]
     assert "/health" in document["paths"]
     assert "/ready" in document["paths"]

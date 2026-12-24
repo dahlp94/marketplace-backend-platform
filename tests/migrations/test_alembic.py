@@ -25,6 +25,7 @@ from marketplace.migrations.runtime import (
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BASELINE_REVISION = "f79ba87e0579"
 _CUSTOMERS_REVISION = "b7e4c19a2d80"
+_SELLERS_REVISION = "c8a3f17e4b20"
 _OFFLINE_SENTINEL = "offline-migration-sentinel"
 _APP_SENTINEL = "offline-application-sentinel"
 
@@ -59,14 +60,21 @@ def test_installed_package_contains_the_migration_environment() -> None:
     assert package.joinpath("versions").joinpath(
         f"{_CUSTOMERS_REVISION}_create_customers_table.py"
     ).is_file()
+    assert package.joinpath("versions").joinpath(
+        f"{_SELLERS_REVISION}_create_sellers_table.py"
+    ).is_file()
 
 
-def test_history_keeps_the_empty_baseline_under_the_customers_head() -> None:
+def test_history_keeps_the_empty_baseline_under_the_sellers_head() -> None:
     script = _script()
     revisions = {revision.revision: revision for revision in script.walk_revisions()}
 
-    assert script.get_heads() == [_CUSTOMERS_REVISION]
-    assert set(revisions) == {_BASELINE_REVISION, _CUSTOMERS_REVISION}
+    assert script.get_heads() == [_SELLERS_REVISION]
+    assert set(revisions) == {
+        _BASELINE_REVISION,
+        _CUSTOMERS_REVISION,
+        _SELLERS_REVISION,
+    }
 
     baseline = revisions[_BASELINE_REVISION]
     assert baseline.down_revision is None
@@ -94,6 +102,25 @@ def test_history_keeps_the_empty_baseline_under_the_customers_head() -> None:
     assert "Base.metadata" not in customers_source
     assert "create_all" not in customers_source
 
+    sellers = revisions[_SELLERS_REVISION]
+    assert sellers.down_revision == _CUSTOMERS_REVISION
+    sellers_source = Path(sellers.path).read_text(encoding="utf-8")
+    assert "marketplace.sellers" in sellers_source
+    assert "GRANT SELECT, INSERT ON TABLE marketplace.sellers TO marketplace_app" in (
+        sellers_source
+    )
+    assert "GRANT UPDATE" not in sellers_source
+    assert "GRANT DELETE" not in sellers_source
+    assert "GRANT TRUNCATE" not in sellers_source
+    assert "GRANT REFERENCES" not in sellers_source
+    assert "GRANT TRIGGER" not in sellers_source
+    assert "Base.metadata" not in sellers_source
+    assert "create_all" not in sellers_source
+    assert "marketplace.common" not in sellers_source
+    assert "from marketplace.sellers" not in sellers_source
+    assert "from marketplace.customers" not in sellers_source
+    assert "drop_table(\"customers\"" not in sellers_source
+
 
 def test_context_options_target_the_marketplace_version_table() -> None:
     options = migration_context_options()
@@ -107,6 +134,7 @@ def test_context_options_target_the_marketplace_version_table() -> None:
     assert options["transactional_ddl"] is True
     assert "transaction_per_migration" not in options
     assert "marketplace.customers" in Base.metadata.tables
+    assert "marketplace.sellers" in Base.metadata.tables
 
 
 @pytest.mark.parametrize(
@@ -269,6 +297,7 @@ def test_offline_sql_does_not_connect_or_require_credentials(
 
     assert "CREATE TABLE marketplace.alembic_version" in sql
     assert "CREATE TABLE marketplace.customers" in sql
+    assert "CREATE TABLE marketplace.sellers" in sql
     for suffix in (
         "first_name_not_blank",
         "last_name_not_blank",
@@ -276,12 +305,25 @@ def test_offline_sql_does_not_connect_or_require_credentials(
         "email_canonical",
     ):
         assert f"CONSTRAINT ck_customers_{suffix} CHECK" in sql
+    for suffix in (
+        "business_name_not_blank",
+        "email_not_blank",
+        "email_canonical",
+    ):
+        assert f"CONSTRAINT ck_sellers_{suffix} CHECK" in sql
+    assert "CONSTRAINT pk_sellers PRIMARY KEY" in sql
+    assert "CONSTRAINT uq_sellers_email UNIQUE" in sql
     assert "GRANT SELECT, INSERT ON TABLE marketplace.customers TO marketplace_app" in sql
+    assert "GRANT SELECT, INSERT ON TABLE marketplace.sellers TO marketplace_app" in sql
+    assert "GRANT UPDATE" not in sql
+    assert "GRANT DELETE" not in sql
     assert _BASELINE_REVISION in sql
     assert _CUSTOMERS_REVISION in sql
+    assert _SELLERS_REVISION in sql
+    assert sql.index(_CUSTOMERS_REVISION) < sql.index(_SELLERS_REVISION)
     assert "BEGIN;" in sql or sql.lstrip().startswith("BEGIN")
     assert "COMMIT;" in sql
     assert _OFFLINE_SENTINEL not in sql
     assert _APP_SENTINEL not in sql
     assert "marketplace_migrator" not in sql
-    assert sql.lower().count("create table") == 2
+    assert sql.lower().count("create table") == 3

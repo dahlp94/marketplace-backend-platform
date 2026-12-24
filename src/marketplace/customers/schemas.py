@@ -2,14 +2,10 @@
 
 from uuid import UUID
 
-from email_validator import EmailNotValidError, validate_email
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from marketplace.customers.models import (
-    EMAIL_MAX_LENGTH,
-    NAME_MAX_LENGTH,
-    normalize_email,
-)
+from marketplace.common.email import canonical_http_email
+from marketplace.customers.models import NAME_MAX_LENGTH
 
 
 def _canonical_name(value: str) -> str:
@@ -22,24 +18,6 @@ def _canonical_name(value: str) -> str:
     if len(trimmed) > NAME_MAX_LENGTH:
         raise ValueError(f"must be at most {NAME_MAX_LENGTH} characters")
     return trimmed
-
-
-def _canonical_customer_email(value: str) -> str:
-    """Reject non-ASCII input, then normalize and validate a customer email."""
-    if not value.isascii():
-        raise ValueError("must contain only ASCII characters")
-    canonical = normalize_email(value)
-    if not canonical:
-        raise ValueError("must not be empty or whitespace-only")
-    if len(canonical) > EMAIL_MAX_LENGTH:
-        raise ValueError(f"must be at most {EMAIL_MAX_LENGTH} characters")
-    if any(character.isspace() for character in canonical):
-        raise ValueError("must not contain internal whitespace")
-    try:
-        validate_email(canonical, check_deliverability=False)
-    except EmailNotValidError as exc:
-        raise ValueError("must be a valid email address") from exc
-    return canonical
 
 
 class CustomerCreate(BaseModel):
@@ -76,7 +54,7 @@ class CustomerCreate(BaseModel):
     @classmethod
     def normalize_and_validate_email(cls, value: str) -> str:
         """Apply the ASCII-only canonical email policy."""
-        return _canonical_customer_email(value)
+        return canonical_http_email(value)
 
 
 class CustomerResponse(BaseModel):

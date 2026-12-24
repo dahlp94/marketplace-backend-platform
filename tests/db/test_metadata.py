@@ -38,7 +38,9 @@ def test_base_uses_one_marketplace_metadata_collection() -> None:
     assert Base.metadata.schema == MARKETPLACE_SCHEMA
     assert Base.metadata.naming_convention == NAMING_CONVENTION
     assert "marketplace.customers" in Base.metadata.tables
+    assert "marketplace.sellers" in Base.metadata.tables
     assert list(Base.metadata.tables).count("marketplace.customers") == 1
+    assert list(Base.metadata.tables).count("marketplace.sellers") == 1
 
 
 def test_primary_key_name_uses_the_table() -> None:

@@ -13,10 +13,11 @@ The project emphasizes transactional correctness, concurrency control, API secur
 Implemented the backend foundation using FastAPI with versioned API routing, typed runtime configuration, and synchronous PostgreSQL access through SQLAlchemy and psycopg. Docker Compose runs that process and a PostgreSQL 18 database for local development. The application opens a connection only when a request uses a database session. It does not connect while handling `GET /health` or `GET /api/v1/info`. `GET /ready` runs `SELECT 1` with the application login. Alembic is configured for the `marketplace` schema with an empty baseline revision. The bootstrap administrator creates that schema and the `marketplace_migrator` login when migration credentials are supplied. Startup does not run migrations. API startup does not require the migration role.
 
 Customer persistence is implemented as a SQLAlchemy model and an Alembic
-revision for `marketplace.customers`. The versioned API can create and
-retrieve customers. These endpoints are for trusted development
-environments and use synthetic data until authentication and authorization
-are implemented.
+revision for `marketplace.customers`. Seller persistence is implemented as
+a SQLAlchemy model and an Alembic revision for `marketplace.sellers`. The
+versioned API can create and retrieve customers and sellers. These
+endpoints are for trusted development environments and use synthetic data
+until authentication and authorization are implemented.
 
 Implemented now:
 
@@ -25,13 +26,16 @@ Implemented now:
 - Typed settings in `marketplace.core.config`, including optional database settings
 - Synchronous SQLAlchemy engine and session factory in `marketplace.core.database`
 - Shared SQLAlchemy `DeclarativeBase` and metadata in `marketplace.db`
+- Shared email normalization and HTTP validation in `marketplace.common.email`
 - Customer ORM mapping in `marketplace.customers`, registered through `register_models()`
-- Alembic environment in the `marketplace.migrations` package, with an empty baseline revision and a customers table revision
+- Seller ORM mapping in `marketplace.sellers`, registered through `register_models()`
+- Alembic environment in the `marketplace.migrations` package, with an empty baseline revision, a customers table revision, and a sellers table revision
 - Migration login `marketplace_migrator`, schema `marketplace` owned by that login, and one-off Alembic commands in the API image
 - Migration settings that are separate from application settings and FastAPI startup
 - Request-local session dependency in `marketplace.api.dependencies`
 - Central API router mounted at `/api/v1`
 - `POST /api/v1/customers` and `GET /api/v1/customers/{customer_id}`
+- `POST /api/v1/sellers` and `GET /api/v1/sellers/{seller_id}`
 - `GET /api/v1/info`, which does not use the database
 - `GET /health`, which reports process liveness and does not use the database
 - `GET /ready`, which probes the application database with `SELECT 1`
@@ -45,20 +49,20 @@ Planned for later steps:
 
 - The broader automated test suite
 - Authentication and authorization
-- Authentication, sellers, catalog, carts, orders, payments, and inventory
+- Authentication, catalog, carts, orders, payments, and inventory
 - Redis, Celery, RabbitMQ, and AWS
 
 ## Architecture
 
 The application is a modular monolith. HTTP routing lives under `src/marketplace/api`. Runtime configuration and database infrastructure live in `src/marketplace/core`. Shared SQLAlchemy metadata lives in `src/marketplace/db`. Alembic lives in `src/marketplace/migrations`. Application construction lives in `src/marketplace/main.py`.
 
-PostgreSQL is the system of record for marketplace data. This step connects with SQLAlchemy's synchronous psycopg dialect. The first business table is `marketplace.customers`. The migration history starts at an empty baseline and then creates that table. The Compose database service is local infrastructure only.
+PostgreSQL is the system of record for marketplace data. This step connects with SQLAlchemy's synchronous psycopg dialect. The business tables are `marketplace.customers` and `marketplace.sellers`. The migration history starts at an empty baseline, creates the customers table, and then creates the sellers table. The Compose database service is local infrastructure only.
 
 A request is handled as follows:
 
 1. Uvicorn accepts the TCP connection and calls the FastAPI application through ASGI.
 2. FastAPI matches the method and path.
-3. `GET /health` returns a `HealthResponse` without using the database. `GET /ready` probes PostgreSQL and returns a `ReadinessResponse`, or an unavailable response when the probe fails. `GET /api/v1/info` returns an `ApiInfoResponse`. Customer routes use a request-scoped session: create commits after a successful insert, and retrieval does not commit. FastAPI serializes each response model to JSON.
+3. `GET /health` returns a `HealthResponse` without using the database. `GET /ready` probes PostgreSQL and returns a `ReadinessResponse`, or an unavailable response when the probe fails. `GET /api/v1/info` returns an `ApiInfoResponse`. Customer and seller routes use a request-scoped session: create commits after a successful insert, and retrieval does not commit. FastAPI serializes each response model to JSON.
 
 `/api/v1` is applied once, where the versioned router is mounted. Endpoint functions on that router declare paths relative to that prefix. Future domain routers should be included on `api_router` in `src/marketplace/api/router.py`. Liveness and readiness are registered on `health_router` with no prefix.
 
@@ -75,7 +79,7 @@ A request is handled as follows:
 - SQLAlchemy 2.1.10, a direct runtime dependency for synchronous engines and sessions
 - psycopg 3.3.10 with the `binary` extra, the PostgreSQL driver
 - Alembic 1.20.1, a direct runtime dependency for database migrations
-- email-validator 2.4.0, a direct runtime dependency for customer email syntax checks
+- email-validator 2.4.0, a direct runtime dependency for customer and seller email syntax checks
 - Git
 - Docker Engine with Docker Compose v2, for the local API and PostgreSQL containers
 - PostgreSQL 18, as the local database service
@@ -189,9 +193,9 @@ The host and the Compose network use different addresses. A process on the host 
 
 ## Database migrations
 
-Alembic manages the `marketplace` schema. The application metadata lives on `Base` in `marketplace.db.base`. That class is a SQLAlchemy 2 `DeclarativeBase` with one `MetaData` object. Its default schema is `marketplace`. The customer model is registered on that metadata.
+Alembic manages the `marketplace` schema. The application metadata lives on `Base` in `marketplace.db.base`. That class is a SQLAlchemy 2 `DeclarativeBase` with one `MetaData` object. Its default schema is `marketplace`. The customer and seller models are registered on that metadata.
 
-`register_models()` in that module is the registration point. It imports `marketplace.customers.models`. Alembic calls `register_models()` before it reads `Base.metadata`. There is no package scan and no `metadata.create_all()`. Repeated calls are safe.
+`register_models()` in that module is the registration point. It imports `marketplace.customers.models` and `marketplace.sellers.models`. Alembic calls `register_models()` before it reads `Base.metadata`. There is no package scan and no `metadata.create_all()`. Repeated calls are safe.
 
 ## Customer persistence
 
@@ -205,9 +209,22 @@ Alembic manages the `marketplace` schema. The application metadata lives on `Bas
 | `email` | `VARCHAR(254)`, required, unique, stored as a canonical ASCII identifier |
 | `created_at` | Timezone-aware timestamp, generated by PostgreSQL `now()` |
 
-Email is a case-insensitive identifier for this prototype. The ORM trims ASCII whitespace and lowercases the value before persistence. The documented ASCII whitespace characters are space, tab, line feed, vertical tab, form feed, and carriage return. PostgreSQL stores only the canonical form: trimmed, lowercase under the `C` collation, and ASCII-only. Direct SQL cannot insert mixed-case, padded, blank, or non-ASCII email values. HTTP creation applies the same canonical form, rejects non-ASCII input before lowercasing, and checks practical email syntax with `email-validator`. It does not perform DNS deliverability checks or mailbox-ownership checks.
+Email is a case-insensitive identifier for this prototype. Customer and seller persistence share that policy through `marketplace.common.email`. The ORM trims ASCII whitespace and lowercases the value before persistence. The documented ASCII whitespace characters are space, tab, line feed, vertical tab, form feed, and carriage return. PostgreSQL stores only the canonical form: trimmed, lowercase under the `C` collation, and ASCII-only. Direct SQL cannot insert mixed-case, padded, blank, or non-ASCII email values. HTTP creation applies the same canonical form, rejects non-ASCII input before lowercasing, and checks practical email syntax with `email-validator`. It does not perform DNS deliverability checks or mailbox-ownership checks. Customer email uniqueness is scoped to `marketplace.customers`. A customer and a seller may share the same canonical email.
 
 Named check constraints enforce nonblank names and canonical email. The unique constraint `uq_customers_email` is the email index. `marketplace_migrator` owns the table. `marketplace_app` receives `SELECT` and `INSERT` only. It does not receive `UPDATE`, `DELETE`, or access to `marketplace.alembic_version`.
+
+## Seller persistence
+
+`marketplace.sellers.Seller` maps to `marketplace.sellers`. Callers own the SQLAlchemy session and commit successful writes. The request session dependency still does not commit. There is no foreign key between customers and sellers.
+
+| Column | Rules |
+| --- | --- |
+| `id` | UUID primary key, generated by PostgreSQL `gen_random_uuid()` |
+| `business_name` | `VARCHAR(150)`, required, Unicode allowed, blank and ASCII-whitespace-only values rejected |
+| `email` | `VARCHAR(254)`, required, unique among sellers, stored as a canonical ASCII identifier |
+| `created_at` | Timezone-aware timestamp, generated by PostgreSQL `now()` |
+
+Seller email uses the shared policy in `marketplace.common.email`. Different sellers may share a business name. Seller email uniqueness is scoped to `marketplace.sellers`. Named check constraints are `ck_sellers_business_name_not_blank`, `ck_sellers_email_not_blank`, and `ck_sellers_email_canonical`. The unique constraint is `uq_sellers_email`. `marketplace_migrator` owns the table. `marketplace_app` receives `SELECT` and `INSERT` only.
 
 Constraint names are produced by the metadata naming convention:
 
@@ -223,7 +240,7 @@ Multiple columns are joined with `_` in constraint order. A check constraint mus
 
 Revision scripts live in `src/marketplace/migrations/versions/`. `[tool.alembic]` in `pyproject.toml` sets the script location to the installed package resource `marketplace:migrations`. There is no `alembic.ini`, and the tracked configuration does not contain a database URL.
 
-The baseline revision is empty. It has no parent. It does not create the schema, a role, or tables. The bootstrap administrator creates schema `marketplace` and makes `marketplace_migrator` its owner before an online upgrade. Alembic then creates `marketplace.alembic_version` in that schema. The connected migration login owns that table. `marketplace_app` receives `USAGE` on the schema and does not receive access to the version table. Revision `b7e4c19a2d80` creates `marketplace.customers`, leaves ownership with `marketplace_migrator`, and grants `SELECT` and `INSERT` on that table to `marketplace_app`.
+The baseline revision is empty. It has no parent. It does not create the schema, a role, or tables. The bootstrap administrator creates schema `marketplace` and makes `marketplace_migrator` its owner before an online upgrade. Alembic then creates `marketplace.alembic_version` in that schema. The connected migration login owns that table. `marketplace_app` receives `USAGE` on the schema and does not receive access to the version table. Revision `b7e4c19a2d80` creates `marketplace.customers`, leaves ownership with `marketplace_migrator`, and grants `SELECT` and `INSERT` on that table to `marketplace_app`. Revision `c8a3f17e4b20` creates `marketplace.sellers` from that customers revision, leaves ownership with `marketplace_migrator`, and grants `SELECT` and `INSERT` on the sellers table to `marketplace_app`.
 
 `[tool.alembic]` in `pyproject.toml` is the Alembic configuration. The runtime image copies that file to `/home/marketplace/pyproject.toml` and sets `ALEMBIC_CONFIG` to the same path. The file contains no database URL and no password. Alembic loads `script_location = marketplace:migrations` from it and reads `env.py`, `script.py.mako`, and the revision scripts from the installed package. A source checkout is not mounted into the image.
 
@@ -258,7 +275,7 @@ Run one Alembic process at a time. This project does not take an advisory lock, 
 
 PostgreSQL runs the migration in one transaction (`transactional_ddl` is enabled). A failure rolls that transaction back: objects created by the failed revision are removed, and `marketplace.alembic_version` stays on the last committed revision. Fix the revision and run `upgrade head` again. Do not edit the version table by hand. This project does not use autocommit migrations, concurrent index builds, or a custom transaction wrapper. A migration that disables transactional DDL would not have this rollback.
 
-`downgrade -1` moves one step toward the base. From the customers revision, that drops `marketplace.customers` and returns to the empty baseline. `downgrade base` runs every downgrade until no revision remains. The baseline downgrade is empty, so it does not drop the `marketplace` schema. Alembic removes the version row. A later upgrade stamps the version again. Destructive downgrades are not a backup. A downgrade that drops a table deletes the data in it. Take a database backup before a downgrade that can destroy data, and prefer expand-and-contract changes: add the new shape while the old one still works, move readers and writers, then remove the old shape in a later revision.
+`downgrade -1` moves one step toward the base. From the sellers revision, that drops `marketplace.sellers` and returns to the customers revision. From the customers revision, that drops `marketplace.customers` and returns to the empty baseline. `downgrade base` runs every downgrade until no revision remains. The baseline downgrade is empty, so it does not drop the `marketplace` schema. Alembic removes the version row. A later upgrade stamps the version again. Destructive downgrades are not a backup. A downgrade that drops a table deletes the data in it. Take a database backup before a downgrade that can destroy data, and prefer expand-and-contract changes: add the new shape while the old one still works, move readers and writers, then remove the old shape in a later revision.
 
 The supported Compose migration command is a one-off container. It uses the API image and the password file `.secrets/marketplace_migration_db_password`. `compose.alembic.yaml` mounts that file into the one-off container only. The container starts as root, copies the bytes to a mode `0400` file owned by uid 10001, and runs the command as that user. Compose does not read `.env.migration`, so a `$` in the password file stays the character the Python loader reads. Do not include `compose.alembic.yaml` with `up`. The entrypoint refuses `uvicorn`. Including that file with `up` would attach the migration secret to the API service.
 
@@ -603,6 +620,8 @@ The named volume `postgres_data` is mounted at `/var/lib/postgresql`. PostgreSQL
 | `GET` | `/api/v1/info` | `200` JSON service description |
 | `POST` | `/api/v1/customers` | `201` JSON customer. `409` when the email already exists. |
 | `GET` | `/api/v1/customers/{customer_id}` | `200` JSON customer. `404` when the identifier is unknown. |
+| `POST` | `/api/v1/sellers` | `201` JSON seller. `409` when the email already exists. |
+| `GET` | `/api/v1/sellers/{seller_id}` | `200` JSON seller. `404` when the identifier is unknown. |
 | `GET` | `/openapi.json` | OpenAPI schema |
 | `GET` | `/docs` | Swagger UI |
 | `GET` | `/redoc` | ReDoc |
@@ -715,6 +734,52 @@ content-type: application/json
 
 An unknown identifier returns `404` and `{"detail":"Customer not found."}`. A malformed identifier returns `422`. Invalid payloads also return `422`. If the application database is unavailable, the customer routes return `503`.
 
+### Sellers
+
+`POST /api/v1/sellers` and `GET /api/v1/sellers/{seller_id}` are for trusted development environments. Use synthetic data only. Authentication and authorization are not implemented, so these routes must not be exposed as a public seller API.
+
+Apply the sellers migration before calling them. The application login needs the existing `SELECT` and `INSERT` grants on `marketplace.sellers`. Startup does not run migrations.
+
+```bash
+docker compose --env-file .env.compose \
+  -f compose.yaml -f compose.alembic.yaml \
+  run --rm api alembic upgrade head
+```
+
+Create a seller:
+
+```bash
+curl -i http://127.0.0.1:8000/api/v1/sellers \
+  -H "Content-Type: application/json" \
+  -d '{"business_name":"  Café Müller  ","email":"  Sales@Northwind.Example  "}'
+```
+
+```http
+HTTP/1.1 201 Created
+content-type: application/json
+
+{"id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","business_name":"Café Müller","email":"sales@northwind.example","created_at":"2026-12-21T14:15:30.123456Z"}
+```
+
+The identifier and timestamp are generated by PostgreSQL. Clients cannot supply `id` or `created_at`. Unknown request fields are rejected. The business name is trimmed, Unicode names are kept, blank and whitespace-only names are rejected, embedded null characters are rejected, and the trimmed name may be at most 150 characters. Different sellers may share a business name. Email input must be ASCII. The stored value is trimmed and lowercased, then checked for practical syntax. The API does not look up MX records. Seller email uniqueness is scoped to `marketplace.sellers`. A seller may use the same canonical email as a customer.
+
+Retrieve that seller:
+
+```bash
+curl -i http://127.0.0.1:8000/api/v1/sellers/3fa85f64-5717-4562-b3fc-2c963f66afa6
+```
+
+A duplicate seller email, including a differently capitalized or padded form of an existing seller address, returns:
+
+```http
+HTTP/1.1 409 Conflict
+content-type: application/json
+
+{"detail":"A seller with this email already exists."}
+```
+
+An unknown identifier returns `404` and `{"detail":"Seller not found."}`. A malformed identifier returns `422`. Invalid payloads also return `422`. If the application database is unavailable, the seller routes return `503` and `{"detail":"The application database is unavailable."}`.
+
 ### Documentation
 
 In `development` and `test`, while the server is running:
@@ -751,7 +816,7 @@ uv pip check
 uv run --locked python -m pytest -q
 ```
 
-The default pytest command does not need Docker or PostgreSQL. Integration tests are skipped unless `MARKETPLACE_RUN_DB_INTEGRATION=1`. Configuration behavior is covered in `tests/core/test_config.py` and `tests/core/test_database_config.py`. Engine and session construction are covered in `tests/core/test_database.py`. Migration settings, password files, metadata naming, customer mapping, and the Alembic environment are covered in `tests/core/test_migration_config.py`, `tests/db/test_metadata.py`, `tests/customers/test_models.py`, and `tests/migrations/test_alembic.py`. Those checks do not need a running database. Lifespan and dependency behavior are covered in `tests/test_database_lifecycle.py`. Application construction is covered in `tests/test_app.py`. The versioned API contract is covered in `tests/api/test_info.py`. Customer HTTP contracts are covered in `tests/api/test_customer_api.py` and `tests/customers/test_schemas.py`. Liveness and readiness are covered in `tests/api/test_health.py` and do not need a running database. The opt-in PostgreSQL checks include a readiness probe against a disposable database.
+The default pytest command does not need Docker or PostgreSQL. Integration tests are skipped unless `MARKETPLACE_RUN_DB_INTEGRATION=1`. Configuration behavior is covered in `tests/core/test_config.py` and `tests/core/test_database_config.py`. Engine and session construction are covered in `tests/core/test_database.py`. Migration settings, password files, metadata naming, customer mapping, seller mapping, shared email policy, and the Alembic environment are covered in `tests/core/test_migration_config.py`, `tests/db/test_metadata.py`, `tests/customers/test_models.py`, `tests/sellers/test_seller_models.py`, `tests/common/test_email.py`, and `tests/migrations/test_alembic.py`. Those checks do not need a running database. Lifespan and dependency behavior are covered in `tests/test_database_lifecycle.py`. Application construction is covered in `tests/test_app.py`. The versioned API contract is covered in `tests/api/test_info.py`. Customer HTTP contracts are covered in `tests/api/test_customer_api.py` and `tests/customers/test_schemas.py`. Seller HTTP contracts are covered in `tests/api/test_seller_api.py` and `tests/sellers/test_seller_schemas.py`. Liveness and readiness are covered in `tests/api/test_health.py` and do not need a running database. The opt-in PostgreSQL checks include a readiness probe against a disposable database.
 
 The opt-in PostgreSQL checks use disposable Compose projects and containers named with the prefix `marketplace-dbtest-`. They do not remove other projects, containers, or volumes. Build the local image first, from the repository root:
 
@@ -760,13 +825,13 @@ docker build -t marketplace-backend-platform:local .
 MARKETPLACE_RUN_DB_INTEGRATION=1 uv run --locked python -m pytest -q tests/integration
 ```
 
-Those checks connect over a Docker network, not through a published host port and not only through the database container's local socket. They cover authentication, role attributes, explicit commit and rollback, rollback when a session closes, pool reuse and checkout timeout, stale-connection recovery, a fresh initialization, provisioning an existing cluster without deleting its rows, a password mismatch, a direct or indirect privileged membership, an existing compatible role without memberships, a conflicting or compatible role already present on a volume, password rotation followed by container recreation, and `GET /health` together with `GET /ready` while PostgreSQL starts, stops, and accepts connections again. Migration checks cover both logins, schema ownership, effective privileges, upgrade and downgrade, and transactional rollback. Customer integration checks cover application inserts, canonical email storage, constraint enforcement, privilege boundaries, schema consistency after upgrade, downgrade, and re-upgrade, and HTTP creation and retrieval against a disposable database with the application login. They also compare temporary metadata with a disposable database under the ordinary search path and under a migration-role search path of `marketplace, public`, and they reject unsafe global and schema-scoped default privileges before the version table exists. A rejected provisioning run is compared with the catalog state from before the run. Conflicting roles and existing rows are left in place.
+Those checks connect over a Docker network, not through a published host port and not only through the database container's local socket. They cover authentication, role attributes, explicit commit and rollback, rollback when a session closes, pool reuse and checkout timeout, stale-connection recovery, a fresh initialization, provisioning an existing cluster without deleting its rows, a password mismatch, a direct or indirect privileged membership, an existing compatible role without memberships, a conflicting or compatible role already present on a volume, password rotation followed by container recreation, and `GET /health` together with `GET /ready` while PostgreSQL starts, stops, and accepts connections again. Migration checks cover both logins, schema ownership, effective privileges, upgrade and downgrade, and transactional rollback. Customer integration checks cover application inserts, canonical email storage, constraint enforcement, privilege boundaries, schema consistency after upgrade, downgrade, and re-upgrade, and HTTP creation and retrieval against a disposable database with the application login. Seller integration checks cover the sellers table, application `SELECT` and `INSERT` privileges, canonical email storage, seller email uniqueness, shared business names, a customer and seller sharing a canonical email, HTTP creation and retrieval, duplicate seller email returning `409`, and a downgrade from the sellers revision that preserves existing customer rows. They also compare temporary metadata with a disposable database under the ordinary search path and under a migration-role search path of `marketplace, public`, and they reject unsafe global and schema-scoped default privileges before the version table exists. A rejected provisioning run is compared with the catalog state from before the run. Conflicting roles and existing rows are left in place.
 
 ## Architectural boundaries
 
-The current code owns application construction, typed runtime settings, versioned route registration, one discovery endpoint, liveness and readiness endpoints, customer creation and retrieval endpoints, generated API documentation, the synchronous database engine and session lifecycle, shared SQLAlchemy metadata, customer persistence, the Alembic environment, and provisioning of the migration login and `marketplace` schema.
+The current code owns application construction, typed runtime settings, versioned route registration, one discovery endpoint, liveness and readiness endpoints, customer and seller creation and retrieval endpoints, generated API documentation, the synchronous database engine and session lifecycle, shared SQLAlchemy metadata, shared email policy, customer persistence, seller persistence, the Alembic environment, and provisioning of the migration login and `marketplace` schema.
 
-Authentication and the remaining marketplace workflows are outside this step. Customer HTTP endpoints currently assume a trusted development environment.
+Authentication and the remaining marketplace workflows are outside this step. Customer and seller HTTP endpoints currently assume a trusted development environment.
 
 ### Local database limitations
 
