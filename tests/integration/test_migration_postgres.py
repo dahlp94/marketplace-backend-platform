@@ -45,14 +45,15 @@ IMAGE = "marketplace-backend-platform:local"
 POSTGRES_IMAGE = "postgres:18.7-trixie"
 BASELINE = "f79ba87e0579"
 CUSTOMERS = "b7e4c19a2d80"
-HEAD = "c8a3f17e4b20"
+SELLERS = "c8a3f17e4b20"
+HEAD = "c4990db767cd"
 MIGRATION_PASSWORD = "m!grate$/word'"
 _OWNED: list[tuple[str, str]] = []
 
 _FAILING_REVISION = '''"""intentional failure outside production history
 
 Revision ID: c0ffee00dead
-Revises: c8a3f17e4b20
+Revises: c4990db767cd
 Create Date: 2026-12-17 00:00:00.000000
 
 """
@@ -60,7 +61,7 @@ from alembic import op
 
 
 revision = "c0ffee00dead"
-down_revision = "c8a3f17e4b20"
+down_revision = "c4990db767cd"
 branch_labels = None
 depends_on = None
 
@@ -559,7 +560,8 @@ def test_image_discovers_migrations_without_a_database(api_image: str) -> None:
                 "names = ['env.py', 'script.py.mako', 'runtime.py',"
                 " 'versions/f79ba87e0579_establish_marketplace_migration_history.py',"
                 " 'versions/b7e4c19a2d80_create_customers_table.py',"
-                " 'versions/c8a3f17e4b20_create_sellers_table.py']\n"
+                " 'versions/c8a3f17e4b20_create_sellers_table.py',"
+                " 'versions/c4990db767cd_create_products_table.py']\n"
                 "missing = [name for name in names if not root.joinpath(name).is_file()]\n"
                 "print('ok' if not missing else ','.join(missing))\n"
             ),
@@ -581,11 +583,13 @@ def test_image_discovers_migrations_without_a_database(api_image: str) -> None:
     )
     assert HEAD in heads.stdout
     assert BASELINE in history.stdout and CUSTOMERS in history.stdout
+    assert SELLERS in history.stdout
     assert HEAD in history.stdout
     assert HEAD in sql.stdout
     assert "marketplace.alembic_version" in sql.stdout
     assert "marketplace.customers" in sql.stdout
     assert "marketplace.sellers" in sql.stdout
+    assert "marketplace.products" in sql.stdout
     owner = _run(
         [
             *"docker run --rm --entrypoint python".split(),
@@ -932,6 +936,7 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
         )
         assert HEAD in heads_before
         assert BASELINE in history_before and CUSTOMERS in history_before
+        assert SELLERS in history_before
         assert HEAD in history_before
         upgraded = _alembic(
             ["upgrade", "head"],
@@ -990,12 +995,22 @@ def test_migration_cycle_rollback_and_autogenerate(api_image: str) -> None:
             cwd=work,
         )
         assert downgraded.returncode == 0, _redact(downgraded.stderr, hidden)
-        at_customers = _require_ok(
+        at_sellers = _require_ok(
             _alembic(["current"], config=config, env=env, secrets_to_hide=hidden, cwd=work),
             hidden,
         )
-        assert CUSTOMERS in at_customers
-        assert HEAD not in at_customers
+        assert SELLERS in at_sellers
+        assert HEAD not in at_sellers
+        assert _local_sql(
+            container,
+            "SELECT to_regclass('marketplace.products') IS NULL;",
+            hidden,
+        ) == "t"
+        assert _local_sql(
+            container,
+            "SELECT to_regclass('marketplace.sellers') IS NOT NULL;",
+            hidden,
+        ) == "t"
         to_base = _alembic(
             ["downgrade", "base"],
             config=config,
@@ -1640,6 +1655,8 @@ def test_schema_reflection_detects_marketplace_drift_for_both_search_paths() -> 
                 "drop:marketplace.drift",
                 "drop:marketplace.customers",
                 "drop:marketplace.sellers",
+                "drop:marketplace.products",
+                "modify:marketplace.products:DropIndexOp:",
             }
             _local_sql(
                 container,
@@ -1657,16 +1674,22 @@ def test_schema_reflection_detects_marketplace_drift_for_both_search_paths() -> 
                 "drop:marketplace.drift",
                 "drop:marketplace.customers",
                 "drop:marketplace.sellers",
+                "drop:marketplace.products",
+                "modify:marketplace.products:DropIndexOp:",
             }
             _local_sql(container, "DROP TABLE marketplace.drift;", hidden)
             assert set(_autogenerate_ops(engine, matching)) == {
                 "drop:marketplace.customers",
                 "drop:marketplace.sellers",
+                "drop:marketplace.products",
+                "modify:marketplace.products:DropIndexOp:",
             }
             missing = _probe_metadata("orders", "shipments")
             assert set(_autogenerate_ops(engine, missing)) == {
                 "drop:marketplace.customers",
                 "drop:marketplace.sellers",
+                "drop:marketplace.products",
+                "modify:marketplace.products:DropIndexOp:",
                 "create:marketplace.shipments",
             }
             changed = _probe_metadata("orders", note_type=Integer)
@@ -1674,6 +1697,8 @@ def test_schema_reflection_detects_marketplace_drift_for_both_search_paths() -> 
             assert set(changed_ops) == {
                 "drop:marketplace.customers",
                 "drop:marketplace.sellers",
+                "drop:marketplace.products",
+                "modify:marketplace.products:DropIndexOp:",
                 "modify:marketplace.orders:AlterColumnOp:note",
             }
             assert all("alembic_version" not in op for op in changed_ops)

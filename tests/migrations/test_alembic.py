@@ -26,6 +26,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BASELINE_REVISION = "f79ba87e0579"
 _CUSTOMERS_REVISION = "b7e4c19a2d80"
 _SELLERS_REVISION = "c8a3f17e4b20"
+_PRODUCTS_REVISION = "c4990db767cd"
 _OFFLINE_SENTINEL = "offline-migration-sentinel"
 _APP_SENTINEL = "offline-application-sentinel"
 
@@ -63,17 +64,21 @@ def test_installed_package_contains_the_migration_environment() -> None:
     assert package.joinpath("versions").joinpath(
         f"{_SELLERS_REVISION}_create_sellers_table.py"
     ).is_file()
+    assert package.joinpath("versions").joinpath(
+        f"{_PRODUCTS_REVISION}_create_products_table.py"
+    ).is_file()
 
 
-def test_history_keeps_the_empty_baseline_under_the_sellers_head() -> None:
+def test_history_keeps_the_empty_baseline_under_the_products_head() -> None:
     script = _script()
     revisions = {revision.revision: revision for revision in script.walk_revisions()}
 
-    assert script.get_heads() == [_SELLERS_REVISION]
+    assert script.get_heads() == [_PRODUCTS_REVISION]
     assert set(revisions) == {
         _BASELINE_REVISION,
         _CUSTOMERS_REVISION,
         _SELLERS_REVISION,
+        _PRODUCTS_REVISION,
     }
 
     baseline = revisions[_BASELINE_REVISION]
@@ -121,6 +126,35 @@ def test_history_keeps_the_empty_baseline_under_the_sellers_head() -> None:
     assert "from marketplace.customers" not in sellers_source
     assert "drop_table(\"customers\"" not in sellers_source
 
+    products = revisions[_PRODUCTS_REVISION]
+    assert products.down_revision == _SELLERS_REVISION
+    products_source = Path(products.path).read_text(encoding="utf-8")
+    assert "marketplace.products" in products_source
+    assert "marketplace.sellers.id" in products_source
+    assert "GRANT SELECT, INSERT ON TABLE marketplace.products TO marketplace_app" in (
+        products_source
+    )
+    assert "GRANT UPDATE" not in products_source
+    assert "GRANT DELETE" not in products_source
+    assert "GRANT TRUNCATE" not in products_source
+    assert "GRANT REFERENCES" not in products_source
+    assert "GRANT TRIGGER" not in products_source
+    assert "GRANT SELECT, INSERT ON TABLE marketplace.sellers" not in products_source
+    assert "Base.metadata" not in products_source
+    assert "create_all" not in products_source
+    assert "marketplace.common" not in products_source
+    assert "from marketplace.products" not in products_source
+    assert "from marketplace.sellers" not in products_source
+    assert "from marketplace.customers" not in products_source
+    assert "drop_table(\"sellers\"" not in products_source
+    assert "drop_table(\"customers\"" not in products_source
+    assert "ck_products_name_not_blank" in products_source
+    assert "ck_products_price_positive" in products_source
+    assert "fk_products_seller_id_sellers" in products_source
+    assert "ix_products_seller_id" in products_source
+    assert "ondelete=\"RESTRICT\"" in products_source
+    assert "Numeric(precision=12, scale=2)" in products_source
+
 
 def test_context_options_target_the_marketplace_version_table() -> None:
     options = migration_context_options()
@@ -135,6 +169,7 @@ def test_context_options_target_the_marketplace_version_table() -> None:
     assert "transaction_per_migration" not in options
     assert "marketplace.customers" in Base.metadata.tables
     assert "marketplace.sellers" in Base.metadata.tables
+    assert "marketplace.products" in Base.metadata.tables
 
 
 @pytest.mark.parametrize(
@@ -298,6 +333,7 @@ def test_offline_sql_does_not_connect_or_require_credentials(
     assert "CREATE TABLE marketplace.alembic_version" in sql
     assert "CREATE TABLE marketplace.customers" in sql
     assert "CREATE TABLE marketplace.sellers" in sql
+    assert "CREATE TABLE marketplace.products" in sql
     for suffix in (
         "first_name_not_blank",
         "last_name_not_blank",
@@ -313,17 +349,28 @@ def test_offline_sql_does_not_connect_or_require_credentials(
         assert f"CONSTRAINT ck_sellers_{suffix} CHECK" in sql
     assert "CONSTRAINT pk_sellers PRIMARY KEY" in sql
     assert "CONSTRAINT uq_sellers_email UNIQUE" in sql
+    assert "CONSTRAINT pk_products PRIMARY KEY" in sql
+    assert "CONSTRAINT ck_products_name_not_blank CHECK" in sql
+    assert "CONSTRAINT ck_products_price_positive CHECK" in sql
+    assert "CONSTRAINT fk_products_seller_id_sellers FOREIGN KEY" in sql
+    assert "REFERENCES marketplace.sellers" in sql
+    assert "ON DELETE RESTRICT" in sql
+    assert "NUMERIC(12, 2)" in sql or "NUMERIC(12,2)" in sql
+    assert "ix_products_seller_id" in sql
     assert "GRANT SELECT, INSERT ON TABLE marketplace.customers TO marketplace_app" in sql
     assert "GRANT SELECT, INSERT ON TABLE marketplace.sellers TO marketplace_app" in sql
+    assert "GRANT SELECT, INSERT ON TABLE marketplace.products TO marketplace_app" in sql
     assert "GRANT UPDATE" not in sql
     assert "GRANT DELETE" not in sql
     assert _BASELINE_REVISION in sql
     assert _CUSTOMERS_REVISION in sql
     assert _SELLERS_REVISION in sql
+    assert _PRODUCTS_REVISION in sql
     assert sql.index(_CUSTOMERS_REVISION) < sql.index(_SELLERS_REVISION)
+    assert sql.index(_SELLERS_REVISION) < sql.index(_PRODUCTS_REVISION)
     assert "BEGIN;" in sql or sql.lstrip().startswith("BEGIN")
     assert "COMMIT;" in sql
     assert _OFFLINE_SENTINEL not in sql
     assert _APP_SENTINEL not in sql
     assert "marketplace_migrator" not in sql
-    assert sql.lower().count("create table") == 3
+    assert sql.lower().count("create table") == 4

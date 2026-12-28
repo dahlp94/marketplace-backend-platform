@@ -17,11 +17,15 @@ revision creates `marketplace.customers`, owned by the migration login,
 and grants `marketplace_app` `SELECT` and `INSERT` on that table. The
 following revision creates `marketplace.sellers`, owned by the migration
 login, and grants `marketplace_app` `SELECT` and `INSERT` on that table.
+The next revision creates `marketplace.products`, owned by the migration
+login, with a foreign key to `marketplace.sellers` and an index on
+`seller_id`, and grants `marketplace_app` `SELECT` and `INSERT` on that
+table.
 
 Import domain model modules from `register_models()` in
-`marketplace.db.base`. That function currently imports the customer and
-seller models. Autogenerate output is a draft and needs review
-before it is committed.
+`marketplace.db.base`. That function currently imports the customer,
+seller, and product models. Autogenerate output is a draft and needs
+review before it is committed.
 
 Online commands need a reachable database and the migration login. The
 migration engine sets that session's `search_path` to `public` before

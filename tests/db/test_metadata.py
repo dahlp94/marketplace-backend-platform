@@ -39,8 +39,10 @@ def test_base_uses_one_marketplace_metadata_collection() -> None:
     assert Base.metadata.naming_convention == NAMING_CONVENTION
     assert "marketplace.customers" in Base.metadata.tables
     assert "marketplace.sellers" in Base.metadata.tables
+    assert "marketplace.products" in Base.metadata.tables
     assert list(Base.metadata.tables).count("marketplace.customers") == 1
     assert list(Base.metadata.tables).count("marketplace.sellers") == 1
+    assert list(Base.metadata.tables).count("marketplace.products") == 1
 
 
 def test_primary_key_name_uses_the_table() -> None:
@@ -119,5 +121,7 @@ def test_check_constraint_requires_and_uses_an_explicit_name() -> None:
             CheckConstraint("price > 0"),
         )
 
-    assert "marketplace.products" not in Base.metadata.tables
+    register_models()
+    registered = Base.metadata.tables["marketplace.products"]
+    assert named is not registered
     assert "products" not in Base.metadata.tables
